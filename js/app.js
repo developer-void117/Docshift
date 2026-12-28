@@ -5,7 +5,7 @@
   const DESKTOP = window.DOCSHIFT; // set by the Windows app
   let handoff = null;    // files chosen before a tool was opened
   let leave = null;      // clean-up for the page being left
-  const QUICK = ['pdf-to-word', 'word-to-pdf', 'reduce-image', 'merge-pdf', 'sign-pdf', 'excel-to-pdf', 'read-scan', 'convert-image', 'compress-pdf', 'protect-pdf', 'photo-editor', 'qr-code'];
+  const QUICK = ['pdf-to-word', 'word-to-pdf', 'slides-to-pdf', 'reduce-image', 'merge-pdf', 'sign-pdf', 'excel-to-pdf', 'read-scan', 'convert-image', 'compress-pdf', 'protect-pdf', 'qr-code'];
   /* The converter on the home page. to: [tool, name, format, what it is, preset option]. also: [tool, name]. */
   const FROM = [
     { name: 'PDF', kind: 'PDF', note: 'Fixed pages, looks the same everywhere', ext: ['pdf'],
@@ -17,13 +17,13 @@
       to: [['convert-image', 'JPG', 'JPG', 'Small, opens everywhere', 'jpg'], ['convert-image', 'PNG', 'PNG', 'Exact, keeps transparency', 'png'], ['convert-image', 'WebP', 'WEBP', 'Usually the smallest', 'webp'], ['image-to-pdf', 'PDF', 'PDF', 'All pictures in one file'], ['read-scan', 'Text', 'TXT', 'Reads the words in the picture', 'txt']],
       also: [['reduce-image', 'Smaller'], ['resize-image', 'Resized'], ['photo-editor', 'Cropped'], ['clean-image', 'Without location']] },
     { name: 'Spreadsheet', kind: 'XLS', note: 'Excel, CSV or OpenDocument', ext: SHEETS,
-      to: [['excel-to-pdf', 'PDF', 'PDF', 'A clean, printable table'], ['spreadsheet', 'Excel', 'XLS', 'An .xlsx workbook', 'xlsx'], ['spreadsheet', 'CSV', 'CSV', 'Opens in any table app', 'csv'], ['spreadsheet', 'JSON', 'JSON', 'Data for code', 'json'], ['spreadsheet', 'OpenDocument', 'ODS', 'For LibreOffice', 'ods']],
+      to: [['excel-to-pdf', 'PDF', 'PDF', 'With its colours and borders'], ['spreadsheet', 'Excel', 'XLS', 'An .xlsx workbook', 'xlsx'], ['spreadsheet', 'CSV', 'CSV', 'Opens in any table app', 'csv'], ['spreadsheet', 'JSON', 'JSON', 'Data for code', 'json'], ['spreadsheet', 'OpenDocument', 'ODS', 'For LibreOffice', 'ods']],
       also: [['table-editor', 'Edited']] },
     { name: 'Text or Markdown', kind: 'MD', note: '.txt and .md files', ext: ['md', 'txt'],
       to: [['convert-document', 'PDF', 'PDF', 'Ready to send or print', 'pdf'], ['convert-document', 'Word', 'DOC', 'A document you can edit', 'docx'], ['convert-document', 'Web page', 'HTML', 'Opens in any browser', 'html']] },
     { name: 'Web page', kind: 'HTML', note: 'Saved .html files', ext: ['html'],
       to: [['convert-document', 'PDF', 'PDF', 'Ready to send or print', 'pdf'], ['convert-document', 'Word', 'DOC', 'A document you can edit', 'docx'], ['convert-document', 'Markdown', 'MD', 'Plain text with formatting marks', 'md'], ['convert-document', 'Plain text', 'TXT', 'Just the words', 'txt']] },
-    { name: 'PowerPoint', kind: 'PPT', note: 'A .pptx presentation', ext: ['pptx'], to: [['slides-to-text', 'Plain text', 'TXT', 'The words from every slide']] },
+    { name: 'PowerPoint', kind: 'PPT', note: 'A .pptx presentation', ext: ['pptx'], to: [['slides-to-pdf', 'PDF', 'PDF', 'Looks the same on any device'], ['slides-to-text', 'Plain text', 'TXT', 'The words from every slide']] },
   ];
   let start = false;     // begin converting as soon as the tool opens
   const open = (t, files, now = false) => { handoff = files || null; start = now; const to = `#/t/${t.id}`; location.hash === to ? route() : location.hash = to; };

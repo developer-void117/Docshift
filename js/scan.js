@@ -183,6 +183,24 @@ pdfTool({ id: 'read-scan', name: 'Read a scan', desc: 'Turn a scan or photo into
 
 /* ---------- tables ---------- */
 const cellValue = s => { const t = s.trim(); return /^-?(\d{1,3}(,\d{3})+|\d{1,15})(\.\d+)?$/.test(t) && !/^-?0\d/.test(t) ? Number(t.replaceAll(',', '')) : t; };
+/* The tables on a page as rows of text: ruled ones first, then words that line up. */
+function tablesOn(info, ink) {
+  const out = [], say = runs => runText(runs).trim(), blockText = b => b.type === 'table' ? b.rows.map(r => r.map(say).join(' ')).join('\n') : b.runs ? say(b.runs) : '';
+  for (const b of pageLayout(info, ink).bands.flatMap(b => b.cols.flatMap(c => c.blocks))) {
+    if (b.type === 'table') out.push(b.rows.map(r => r.map(say)));
+    if (b.type !== 'grid') continue;
+    const at = v => b.cols.findIndex(x => Math.abs(x - v) < 0.5), rows = [];
+    for (const [i, r] of b.grid.entries()) {
+      const row = Array(b.cols.length - 1).fill(''), inner = r.find(c => c.blocks.length === 1 && c.blocks[0].type === 'table' && c.cs > 1);
+      for (const c of r) row[Math.max(0, at(c.box.x0))] = c.blocks.map(blockText).filter(Boolean).join('\n');
+      if (inner && r.length === 1) { rows.push(...inner.blocks[0].rows.map(q => q.map(say))); continue; } // several rows between two rules
+      rows.push(row);
+    }
+    const used = rows[0] && [...Array(Math.max(...rows.map(r => r.length))).keys()].filter(c => rows.some(r => r[c])), kept = rows.filter(r => r.some(Boolean)).map(r => used.map(c => r[c] ?? ''));
+    if (kept.length > 1 && used.length > 1) out.push(kept);
+  }
+  return out;
+}
 pdfTool({ id: 'pdf-to-excel', name: 'PDF to Excel', desc: 'Pull the tables out of a PDF into a spreadsheet.', icon: 'table', words: 'xlsx csv table extract bank statement', each: true,
   opts: [{ id: 'how', label: 'Put tables on', choices: [['each', 'A sheet for each table'], ['one', 'One sheet together']] }, { id: 'ocr', label: 'Read scanned pages', type: 'check', value: true }, PASSWORD],
   about: 'Tables are found by how the words line up. If a table comes out uneven, tidy it in the Table editor.',
@@ -190,9 +208,9 @@ pdfTool({ id: 'pdf-to-excel', name: 'PDF to Excel', desc: 'Pull the tables out o
     await need('xlsx');
     const pdf = await readPdf(f, o.password), book = XLSX.utils.book_new(), tables = [];
     for (let n = 1; n <= pdf.numPages; n++) {
-      const page = await pdf.getPage(n); let info = await pageLines(page);
-      if (!info.lines.length && o.ocr) info = await scanLines(page, p => step(n - 1 + p, pdf.numPages));
-      if (info.lines.length) for (const b of toBlocks(info.lines, info.lines[info.lines.length >> 1].size)) if (b.type === 'table') tables.push({ n, rows: b.rows.map(r => r.map(c => cellValue(c.map(x => x.text).join('')))) });
+      const page = await pdf.getPage(n); let info = await pageLines(page), read = false;
+      if (!info.lines.length && o.ocr) read = info = await scanLines(page, p => step(n - 1 + p, pdf.numPages));
+      if (info.lines.length) for (const t of tablesOn(info, read ? undefined : await pageInk(page))) tables.push({ n, rows: t.map(r => r.map(cellValue)) });
       page.cleanup(); await step(n, pdf.numPages);
     }
     pdf.destroy();

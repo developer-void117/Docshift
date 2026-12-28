@@ -54,25 +54,115 @@ async function textPicture(doc, text, px, colour, font = '700 {}px Geist, sans-s
 /* ---------- PDF to Word ---------- */
 const PUA = { '\uf0b7': '•', '\uf0a7': '▪', '\uf0d8': '➢', '\uf0fc': '✓', '\uf076': '❖', '\uf0a8': '◻', '\uf06f': '□', '\uf0e0': '→' };
 const realBullets = s => s.replace(/[\uf000-\uf0ff]/g, c => PUA[c] || c);
+/* What the page draws besides words: straight rules, filled boxes and artwork, all from its top left. */
+async function pageInk(page) {
+  const { OPS, Util } = pdfjsLib, view = page.getViewport({ scale: 1 }), rules = [], art = [], boxes = [], stack = [];
+  let ops; try { ops = await page.getOperatorList(); } catch { return { rules, art, boxes }; }
+  let m = view.transform, path = null; const W = view.width, H = view.height;
+  const P = (x, y) => [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]];
+  let fill = '#000000', line = '#000000'; const hex = a => '#' + [a[0], a[1], a[2]].map(v => Math.round(v).toString(16).padStart(2, '0')).join('');
+  const done = how => {
+    for (const s of path || []) {
+      const xs = s.p.map(p => p[0]), ys = s.p.map(p => p[1]), b = { x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys) }, w = b.x1 - b.x0, h = b.y1 - b.y0;
+      if (b.x1 < 0 || b.y1 < 0 || b.x0 > W || b.y0 > H || !Number.isFinite(w + h)) continue;
+      const colour = how === 'fill' ? fill : line, white = /^#f[c-f]f[c-f]f[c-f]$/i.test(colour);
+      if (s.curved || !s.square) { if (w > 2 || h > 2) if (w < 2.2 && !s.curved) rules.push({ ...b, up: true, colour }); else if (h < 2.2 && !s.curved) rules.push({ ...b, colour }); else if (!white) art.push(b); continue; }
+      if (h < 4.6 && w > Math.max(4, h * 8)) { if (!white) rules.push({ ...b, colour }); }
+      else if (w < 2.6 && h > 4) { if (!white) rules.push({ ...b, up: true, colour }); }
+      else if (how === 'stroke') rules.push({ x0: b.x0, x1: b.x1, y0: b.y0, y1: b.y0, colour }, { x0: b.x0, x1: b.x1, y0: b.y1, y1: b.y1, colour }, { x0: b.x0, x1: b.x0, y0: b.y0, y1: b.y1, up: true, colour }, { x0: b.x1, x1: b.x1, y0: b.y0, y1: b.y1, up: true, colour });
+      else if (!white && w < W * 0.97) boxes.push({ ...b, colour });
+    }
+    path = null;
+  };
+  for (let i = 0; i < ops.fnArray.length; i++) {
+    const a = ops.argsArray[i];
+    switch (ops.fnArray[i]) {
+      case OPS.save: stack.push([m, fill, line]); break;
+      case OPS.restore: case OPS.paintFormXObjectEnd: [m, fill, line] = stack.pop() || [view.transform, fill, line]; break;
+      case OPS.transform: m = Util.transform(m, a); break;
+      case OPS.paintFormXObjectBegin: stack.push([m, fill, line]); if (a[0]) m = Util.transform(m, a[0]); break;
+      case OPS.setFillRGBColor: fill = hex(a); break; case OPS.setStrokeRGBColor: line = hex(a); break;
+      case OPS.shadingFill: break;
+      case OPS.constructPath: {
+        const [list, c] = a; let k = 0, s; path ||= []; const start = (x, y) => { s = { p: [P(x, y)], raw: [[x, y]], curved: false, square: true }; path.push(s); }, to = (x, y) => { const [px, py] = s.raw.at(-1); if (Math.abs(px - x) > 0.6 && Math.abs(py - y) > 0.6) s.square = false; s.raw.push([x, y]); s.p.push(P(x, y)); };
+        for (const op of list) {
+          if (op === OPS.rectangle) { const [x, y, w, h] = [c[k], c[k + 1], c[k + 2], c[k + 3]]; k += 4; start(x, y); to(x + w, y); to(x + w, y + h); to(x, y + h); }
+          else if (op === OPS.moveTo) { start(c[k], c[k + 1]); k += 2; } else if (op === OPS.lineTo) { if (!s) start(c[k], c[k + 1]); to(c[k], c[k + 1]); k += 2; }
+          else if (op === OPS.curveTo) { if (!s) start(c[k], c[k + 1]); for (let q = 0; q < 6; q += 2) s.p.push(P(c[k + q], c[k + q + 1])); s.raw.push([c[k + 4], c[k + 5]]); s.curved = true; k += 6; }
+          else if (op === OPS.curveTo2 || op === OPS.curveTo3) { if (!s) start(c[k], c[k + 1]); for (let q = 0; q < 4; q += 2) s.p.push(P(c[k + q], c[k + q + 1])); s.raw.push([c[k + 2], c[k + 3]]); s.curved = true; k += 4; }
+        }
+        break;
+      }
+      case OPS.fill: case OPS.eoFill: done('fill'); break;
+      case OPS.stroke: case OPS.closeStroke: done('stroke'); break;
+      case OPS.fillStroke: case OPS.eoFillStroke: case OPS.closeFillStroke: case OPS.closeEOFillStroke: { const p = path; done('fill'); path = p; done('stroke'); break; }
+      case OPS.endPath: path = null; break;
+    }
+  }
+  return { rules, art, boxes };
+}
+const joined = (list, near) => { // merges boxes that touch
+  const out = list.map(b => ({ ...b, n: b.n || 1 }));
+  for (let again = true; again;) { again = false; for (let i = 0; i < out.length; i++) for (let j = out.length - 1; j > i; j--) { const a = out[i], b = out[j]; if (a.x0 - near < b.x1 && b.x0 - near < a.x1 && a.y0 - near < b.y1 && b.y0 - near < a.y1) { a.x0 = Math.min(a.x0, b.x0); a.y0 = Math.min(a.y0, b.y0); a.x1 = Math.max(a.x1, b.x1); a.y1 = Math.max(a.y1, b.y1); a.n += b.n; out.splice(j, 1); again = true; } } }
+  return out;
+};
+const inside = (s, y, b, slack = 2) => (s.x0 + s.x1) / 2 > b.x0 - slack && (s.x0 + s.x1) / 2 < b.x1 + slack && y > b.y0 - slack && y < b.y1 + slack;
+
+/* Works out where drawings and ruled tables are. */
+function regions(ink, pics, info) {
+  const { width: W, height: H } = info, segs = info.lines.flatMap(l => l.segs.map(s => ({ ...s, y: l.y, size: l.size })));
+  // drawings: clusters of curves, slanted lines and small filled shapes
+  const small = ink.boxes.filter(b => (b.x1 - b.x0) * (b.y1 - b.y0) < W * H * 0.03 && !segs.some(s => inside(s, s.y - s.size / 3, b, 0) && s.x1 - s.x0 > (b.x1 - b.x0) * 0.5 && s.runs.map(r => r.text).join('').length > 24));
+  let figures = ink.art.length > 3000 ? [] : joined([...ink.art, ...(ink.art.length ? small : [])].slice(0, 3000), 9).filter(f => f.n > 2 && f.x1 - f.x0 > 36 && f.y1 - f.y0 > 24);
+  if (ink.art.length > 3000) figures = joined([{ x0: Math.min(...ink.art.map(b => b.x0)), y0: Math.min(...ink.art.map(b => b.y0)), x1: Math.max(...ink.art.map(b => b.x1)), y1: Math.max(...ink.art.map(b => b.y1)), n: 9 }], 0);
+  if (pics.length > 3) figures.push(...joined(pics.map(p => ({ x0: p.x - 24, y0: p.y, x1: p.x + p.w + 24, y1: p.y + p.h })), 40).map(g => ({ ...g, x0: g.x0 + 24, x1: g.x1 - 24 })).filter(g => g.n > 3 && g.x1 - g.x0 > 100 && g.y1 - g.y0 > 60 && (g.x1 - g.x0) * (g.y1 - g.y0) < W * H * 0.6)); // a drawing pieced together from pictures
+  for (const f of figures) for (let pass = 0; pass < 3; pass++) { // take in the axes and labels around it
+    for (const r of ink.rules) if (r.x0 < f.x1 + 6 && r.x1 > f.x0 - 6 && r.y0 < f.y1 + 6 && r.y1 > f.y0 - 6 && r.x1 - r.x0 < W * 0.6) { f.x0 = Math.min(f.x0, r.x0); f.x1 = Math.max(f.x1, r.x1); f.y0 = Math.min(f.y0, r.y0); f.y1 = Math.max(f.y1, r.y1); }
+    for (const s of segs) { const t = s.runs.map(r => r.text).join(''); if (t.length < 22 && !/^(fig|table|abb)/i.test(t.trim()) && s.x0 < f.x1 + 14 && s.x1 > f.x0 - 14 && s.y - s.size < f.y1 + 10 && s.y > f.y0 - 8) { f.x0 = Math.min(f.x0, s.x0); f.x1 = Math.max(f.x1, s.x1); f.y0 = Math.min(f.y0, s.y - s.size); f.y1 = Math.max(f.y1, s.y + s.size * 0.3); } }
+  }
+  figures = joined([...figures, ...pics.filter(p => p.w > 20 && p.h > 20 && figures.some(f => p.x < f.x1 && p.x + p.w > f.x0 && p.y < f.y1 && p.y + p.h > f.y0)).map(p => ({ x0: p.x, y0: p.y, x1: p.x + p.w, y1: p.y + p.h }))], 2).filter(f => {
+    const text = segs.filter(s => inside(s, s.y - s.size / 3, f)).reduce((n, s) => n + s.runs.map(r => r.text).join('').length, 0), area = (f.x1 - f.x0) * (f.y1 - f.y0);
+    return text / area < 0.008 && area < W * H * 0.92; // mostly words: it's decoration around text
+  });
+  for (let again = true; again;) { again = false; for (const a of figures) { const b = figures.find(b => b !== a && b.x0 >= a.x1 - 2 && b.x0 - a.x1 < 26 && Math.min(a.y1, b.y1) - Math.max(a.y0, b.y0) > 0.6 * Math.min(a.y1 - a.y0, b.y1 - b.y0)); if (b) { a.x1 = b.x1; a.y0 = Math.min(a.y0, b.y0); a.y1 = Math.max(a.y1, b.y1); figures.splice(figures.indexOf(b), 1); again = true; break; } } }
+  for (const f of figures) { f.x0 = Math.max(0, f.x0 - 3); f.y0 = Math.max(0, f.y0 - 3); f.x1 = Math.min(W, f.x1 + 3); f.y1 = Math.min(H, f.y1 + 3); }
+  const off = r => !figures.some(f => r.x0 > f.x0 - 4 && r.x1 < f.x1 + 4 && r.y0 > f.y0 - 4 && r.y1 < f.y1 + 4);
+  // ruled tables: rules that meet
+  const flat = ink.rules.filter(r => !r.up && off(r) && r.x1 - r.x0 > 12), tall = ink.rules.filter(r => r.up && off(r) && r.y1 - r.y0 > 5), tables = [];
+  const uniq = (list, gap) => { const out = []; for (const v of list.sort((a, b) => a - b)) if (!out.length || v - out.at(-1) > gap) out.push(v); return out; };
+  if (flat.length + tall.length < 4000) for (const g of joined([...flat, ...tall], 2.5)) {
+    if (g.x1 - g.x0 < 50 || g.y1 - g.y0 < 14) continue;
+    const mine = r => r.x0 >= g.x0 - 3 && r.x1 <= g.x1 + 3 && r.y0 >= g.y0 - 3 && r.y1 <= g.y1 + 3, ups = tall.filter(mine), rows = uniq([g.y0, ...flat.filter(r => mine(r)).map(r => (r.y0 + r.y1) / 2), g.y1], 5), cols = uniq([g.x0, ...ups.map(r => (r.x0 + r.x1) / 2), g.x1], 6);
+    if (rows.length > 2 && cols.length > 2 || (rows.length > 1 && cols.length > 2 && ups.length > 2)) tables.push({ ...g, rows, cols, ups, flats: flat.filter(mine) });
+  }
+  // tables with rules across only, as in journals: three or more of the same width
+  const groups = [];
+  for (const r of flat.filter(r => r.x1 - r.x0 > 80 && !tables.some(t => r.y0 > t.y0 - 3 && r.y1 < t.y1 + 3 && r.x0 > t.x0 - 4 && r.x1 < t.x1 + 4)).sort((a, b) => a.y0 - b.y0)) { const g = groups.find(g => Math.abs(g.x0 - r.x0) < 4 && Math.abs(g.x1 - r.x1) < 4 && r.y0 - g.y1 < 260); if (g) { g.y1 = r.y1; g.n++; g.at.push(r.y0); } else groups.push({ x0: r.x0, x1: r.x1, y0: r.y0, y1: r.y1, n: 1, at: [r.y0] }); }
+  for (const g of groups) if (g.n >= 3 && g.y1 - g.y0 > 20) { const rows = segs.filter(s => inside(s, s.y - s.size / 3, g)), lines = new Map(); for (const s of rows) lines.set(Math.round(s.y), (lines.get(Math.round(s.y)) || 0) + 1); if ([...lines.values()].filter(n => n > 1).length >= Math.max(2, lines.size * 0.5)) tables.push({ ...g, open: true }); }
+  return { figures, tables };
+}
+
 const isMarker = s => /^([•▪➢✓❖◻□◦○●■‣·–-]|\(?(\d{1,3}|[a-zA-Z])[.)])$/.test(s.trim());
 
-async function pageLines(page) {
+async function pageLines(page, turned = 0) {
   const view = page.getViewport({ scale: 1 });
-  const { items } = await page.getTextContent();
+  const { items, styles } = await page.getTextContent(); let sideways = 0;
   const ink = await inkOf(page), links = (await page.getAnnotations().catch(() => [])).filter(a => a.url && /^(https?|mailto):/i.test(a.url));
   const names = {};
   const bits = [];
   for (const it of items) {
     if (!it.str?.trim()) continue;
     const t = pdfjsLib.Util.transform(view.transform, it.transform);
+    if (Math.abs(t[1]) > Math.abs(t[0]) * 0.3) { if (!turned && Math.abs(t[1]) > Math.abs(t[0])) sideways++; continue; } // words up the side of the page
     if (!(it.fontName in names)) {
       let n = ''; try { n = page.commonObjs.get(it.fontName)?.name || ''; } catch { /* not loaded */ }
-      names[it.fontName] = n.replace(/^[A-Z]{6}\+/, '');
+      n = n.replace(/^[A-Z]{6}\+/, ''); const kind = styles[it.fontName]?.fontFamily || '';
+      names[it.fontName] = FAMILY.some(([r]) => r.test(n)) ? n : `${n} ${kind === 'serif' ? 'Times' : kind === 'monospace' ? 'Courier' : 'Arial'}`; // an unknown font: go by its kind
     }
     const n = names[it.fontName];
-    bits.push({ text: realBullets(it.str), x: t[4], y: t[5], w: it.width, size: Math.hypot(t[2], t[3]) || 10, bold: /bold|black|heavy|semibold|demi/i.test(n), italic: /ital|obli/i.test(n), font: n, colour: ink(it.transform[4], it.transform[5]), link: links.find(a => within(a.rect, it.transform[4] + it.width / 2, it.transform[5] + 2))?.url });
+    bits.push({ text: realBullets(it.str), x: t[4], y: t[5], w: it.width, size: Math.hypot(t[2], t[3]) || 10, bold: /bold|black|heavy|semibold|demi|medi(?!um)|cmbx|-bd|\bbd\b|[-,](b|bi|be)$/i.test(n), italic: /ital|obli|cmti|[-,](i|it|bi|ri)$/i.test(n), font: n, colour: ink(it.transform[4], it.transform[5]), link: links.find(a => within(a.rect, it.transform[4] + it.width / 2, it.transform[5] + 2))?.url });
   }
-  return groupLines(bits, view);
+  return Object.assign(groupLines(bits, view), { sideways });
 }
 const within = ([a, b, c, d], x, y) => x >= Math.min(a, c) && x <= Math.max(a, c) && y >= Math.min(b, d) - 1 && y <= Math.max(b, d) + 1;
 
@@ -115,13 +205,18 @@ async function inkOf(page) {
     for (const p of spots) { if (Math.abs(p.y - y) > 2.5 || p.x > x + 1.5) continue; const d = x - p.x; if (d <= far) { far = d; best = p; } }
     const c = best?.colour; if (!c) return undefined;
     const light = 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2];
-    // Near-white text sat on a dark box that Word won't have, and near-black is just black.
-    return light > 205 || Math.max(...c) < 40 ? undefined : c.map(v => Math.round(v).toString(16).padStart(2, '0')).join('');
+    // White words are used only where their dark background comes along; near-black is just black.
+    return light > 240 ? 'ffffff' : light > 205 || Math.max(...c) < 40 ? undefined : c.map(v => Math.round(v).toString(16).padStart(2, '0')).join('');
   };
 }
 
-function groupLines(bits, view) {
+function groupLines(bits, view, walls = [], apart = 1.7) { // walls: gutters no line may cross
   bits.sort((a, b) => a.y - b.y || a.x - b.x);
+  if (!bits.settled) { // small raised or lowered characters belong to the line they touch
+    for (const [i, b] of bits.entries()) for (const way of [1, -1]) { let hit = false; for (let j = i + way; bits[j] && Math.abs(bits[j].y - b.y) < 12; j += way) { const h = bits[j]; if (h.size * 0.82 < b.size || h.up || h.down || b.text.length > 12) continue; const d = h.y - b.y; if (d > h.size * 0.75 || d < -h.size * 0.4 || Math.abs(d) < 0.4) continue; if (Math.abs(b.x - h.x - h.w) < h.size * 0.45 || Math.abs(h.x - b.x - b.w) < h.size * 0.45 || (b.x > h.x && b.x < h.x + h.w)) { b.to = [h.y, h.size, d > 0]; hit = true; break; } } if (hit) break; }
+    for (const b of bits) if (b.to) { [b.y, b.size] = b.to; if (b.to[2]) b.up = true; else b.down = true; delete b.to; }
+    bits.settled = true; bits.sort((a, b) => a.y - b.y || a.x - b.x);
+  }
   const lines = [];
   for (const b of bits) {
     const l = lines.findLast(l => Math.abs(l.y - b.y) < Math.min(l.size, b.size) * 0.45);
@@ -132,90 +227,162 @@ function groupLines(bits, view) {
     l.segs = [];
     for (const b of l.bits) {
       const s = l.segs.at(-1), gap = s ? b.x - s.x1 : 0;
-      if (s && (gap < l.size * 1.7 || isMarker(s.runs.map(r => r.text).join('')))) {
+      const wall = s && walls.some(w => w.x > s.x1 - 2 && w.x < b.x + 2 && b.y > w.y0 - 2 && b.y - b.size * 0.7 < w.y1 + 2);
+      if (s && !wall && (gap < l.size * apart || isMarker(s.runs.map(r => r.text).join('')))) {
         const last = s.runs.at(-1);
-        const space = gap > l.size * 0.14 && !/\s$/.test(last.text) && !/^\s/.test(b.text) ? ' ' : '';
-        if (last.bold === b.bold && last.italic === b.italic && last.colour === b.colour && last.link === b.link && Math.abs(last.size - b.size) < 0.5) last.text += space + b.text;
+        const space = gap > l.size * 0.14 && !/\s$/.test(last.text) && !/^\s/.test(b.text) ? (gap > l.size * 0.7 && s.runs.length === 1 && /^\(?[\dA-Z]?[\d.]*\)?$/.test(last.text) ? ' '.repeat(Math.round(gap / l.size / 0.27)) : ' ') : '';
+        if (last.bold === b.bold && last.italic === b.italic && last.colour === b.colour && last.link === b.link && !last.up === !b.up && !last.down === !b.down && Math.abs(last.size - b.size) < 0.5) last.text += space + b.text;
         else s.runs.push({ ...b, text: space + b.text });
         s.x1 = Math.max(s.x1, b.x + b.w);
-      } else l.segs.push({ x0: b.x, x1: b.x + b.w, runs: [{ ...b }] });
+      } else l.segs.push({ x0: b.x, x1: b.x + b.w, y: b.y, runs: [{ ...b }] });
     }
   }
-  return { lines: lines.sort((a, b) => a.y - b.y), width: view.width, height: view.height };
+  return { lines: lines.sort((a, b) => a.y - b.y), width: view.width, height: view.height, bits };
 }
 
-/* Splits a page into full-width bands and pairs of columns, in reading order. */
-function readingOrder({ lines, width }) {
-  const cut = (() => {
-    let best = null;
-    for (let x = width * 0.35; x < width * 0.65; x += 4) {
-      const both = lines.filter(l => l.segs.some(s => s.x1 < x) && l.segs.some(s => s.x0 > x) && !l.segs.some(s => s.x0 < x && s.x1 > x));
-      if (both.length < 8 || both.length < lines.length * 0.45) continue;
-      const wide = both.flatMap(l => l.segs).reduce((n, s) => n + s.x1 - s.x0, 0) / both.flatMap(l => l.segs).length;
-      if (wide > width * 0.27 && (!best || both.length > best.n)) best = { x, n: both.length };
+/* Finds the empty strips between columns of text. */
+function gutters(bits, blocks, W, H) {
+  const X = 2, Y = 3, nx = Math.ceil(W / X), ny = Math.ceil(H / Y), g = new Uint8Array(nx * ny), out = [], deep = Math.ceil(38 / Y), wide = 4;
+  const mark = (x0, y0, x1, y1, v) => { for (let y = Math.max(0, Math.floor(y0 / Y)); y < Math.min(ny, Math.ceil(y1 / Y)); y++) for (let x = Math.max(0, Math.floor(x0 / X)); x < Math.min(nx, Math.ceil(x1 / X)); x++) g[y * nx + x] = v; };
+  for (const b of bits) mark(b.x, b.y - b.size * 0.7, b.x + b.w, b.y, 1);
+  for (const b of blocks) mark(b.x0, b.y0, b.x1, b.y1, 2);
+  const reach = Math.round(100 / X), side = (y, from, dir) => { let n = 0; for (let i = 0; i < reach; i++) { const x = from + dir * i; if (x < 0 || x >= nx) break; if (g[y * nx + x] === 1) n++; } return n / reach; };
+  for (let x = Math.round(40 / X); x < nx - 40 / X; x++) {
+    for (let y = 0; y < ny;) {
+      const free = q => { for (let i = 0; i < wide; i++) if (g[q * nx + x + i]) return false; return true; };
+      if (!free(y)) { y++; continue; }
+      let z = y; while (z < ny && free(z)) z++;
+      if (z - y >= deep) {
+        let a = y, b = z - 1, l = 0, r = 0, ln = 0, rn = 0, both = 0; const L = [], R = [];
+        for (let q = y; q < z; q++) { L[q] = side(q, x - 1, -1); R[q] = side(q, x + wide, 1); }
+        while (a < b && !(L[a] || R[a])) a++; while (b > a && !(L[b] || R[b])) b--;
+        for (let q = a; q <= b; q++) { if (L[q]) { l += L[q]; ln++; } if (R[q]) { r += R[q]; rn++; } if (L[q] && R[q]) both++; }
+        const long = b - a >= 66 / Y, fill = long ? 0.45 : 0.66, px = x * X, count = left => new Set(bits.filter(t => t.y > a * Y && t.y <= (b + 2) * Y && (left ? t.x < px && t.x + t.w > px - 100 : t.x > px && t.x < px + 100)).map(t => Math.round(t.y / 3))).size;
+        if (b - a >= deep && l / ln > fill && r / rn > fill && both > 9 && count(true) > (long ? 4 : 3) && count(false) > (long ? 4 : 3)) out.push({ x: (x + wide / 2) * X, y0: a * Y, y1: (b + 1) * Y });
+      }
+      y = z + 1;
     }
-    return best?.x;
-  })();
-  if (!cut) return [lines];
-  const bands = []; let left = [], right = [];
-  const flush = () => { if (left.length) bands.push(left); if (right.length) bands.push(right); left = []; right = []; };
-  for (const l of lines) {
-    if (l.segs.some(s => s.x0 < cut - 2 && s.x1 > cut + 2)) { flush(); if (bands.at(-1)?.full) bands.at(-1).push(l); else { const b = [l]; b.full = true; bands.push(b); } continue; }
-    const a = l.segs.filter(s => s.x1 <= cut + 2), b = l.segs.filter(s => s.x0 >= cut - 2);
-    if (a.length) left.push({ ...l, segs: a });
-    if (b.length) right.push({ ...l, segs: b });
   }
-  flush();
-  return bands;
+  const kept = []; for (const c of out.sort((a, b) => (b.y1 - b.y0) - (a.y1 - a.y0))) if (!kept.some(k => Math.abs(k.x - c.x) < 40 && k.y0 < c.y1 && c.y0 < k.y1)) kept.push(c);
+  return kept.sort((a, b) => a.x - b.x);
 }
 
-function toBlocks(lines, body) {
-  const blocks = [];
-  const right = Math.max(...lines.flatMap(l => l.segs.map(s => s.x1))), left = Math.min(...lines.flatMap(l => l.segs.map(s => s.x0)));
+/* The page as bands from top to bottom, each with one or more columns of blocks. */
+function pageLayout(info, ink = { rules: [], art: [], boxes: [] }, pics = [], seen = new Set()) {
+  const { width: W, height: H } = info, { figures, tables: found } = regions(ink, pics, info);
+  // pictures side by side stay side by side
+  const loose = pics.filter(p => !figures.some(f => p.x + p.w / 2 > f.x0 && p.x + p.w / 2 < f.x1 && p.y + p.h / 2 > f.y0 && p.y + p.h / 2 < f.y1)), under = loose.filter(p => p.w * p.h > W * H * 0.8 && info.bits.length > 5);
+  const free = b => !figures.some(f => b.x + b.w / 2 > f.x0 && b.x + b.w / 2 < f.x1 && b.y - b.size * 0.3 > f.y0 && b.y - b.size * 0.3 < f.y1), bits = info.bits.filter(free);
+  const within_ = (b, t) => b.x + b.w / 2 > t.x0 - 2 && b.x + b.w / 2 < t.x1 + 2 && b.y - b.size * 0.3 > t.y0 && b.y - b.size * 0.3 < t.y1;
+  const rowsFor = (list, walls, apart) => groupLines(list, info, walls, apart), tables = [];
+  const paint_ = (x, y) => ink.boxes.filter(b => x > b.x0 && x < b.x1 && y > b.y0 && y < b.y1).at(-1)?.colour;
+  for (const t of found) {
+    const mine = bits.filter(b => within_(b, t)); if (!mine.length) continue;
+    if (t.open) { const lines = rowsFor(mine, [], 0.75).lines, c = columnsOf(lines); if (c) tables.push({ type: 'table', y: t.y0, y0: t.y0, y1: t.y1, x0: t.x0, x1: t.x1, rows: c.rows, widths: c.widths, open: true, size: lines[0].size }); continue; }
+    const R = t.rows.length - 1, C = t.cols.length - 1; if (R * C > 6000) continue;
+    const wall = (r, c) => t.ups.some(u => Math.abs((u.x0 + u.x1) / 2 - t.cols[c + 1]) < 4 && Math.min(u.y1, t.rows[r + 1]) - Math.max(u.y0, t.rows[r]) > (t.rows[r + 1] - t.rows[r]) * 0.5), floor = (r, c) => t.flats.some(f => Math.abs((f.y0 + f.y1) / 2 - t.rows[r + 1]) < 4 && Math.min(f.x1, t.cols[c + 1]) - Math.max(f.x0, t.cols[c]) > (t.cols[c + 1] - t.cols[c]) * 0.5);
+    const used = Array.from({ length: R }, () => Array(C).fill(false)), grid = []; let huge = false;
+    for (let r = 0; r < R; r++) { const row = []; grid.push(row); for (let c = 0; c < C; c++) {
+      if (used[r][c]) continue; let cs = 1, rs = 1; while (c + cs < C && !used[r][c + cs] && !wall(r, c + cs - 1)) cs++;
+      const open = q => { for (let i = 0; i < cs; i++) if (used[q + 1]?.[c + i] || floor(q, c + i) || (i < cs - 1 && q + 1 < R && wall(q + 1, c + i))) return false; return true; };
+      while (r + rs < R && open(r + rs - 1)) rs++;
+      for (let i = 0; i < rs; i++) for (let j = 0; j < cs; j++) used[r + i][c + j] = true;
+      const box = { x0: t.cols[c], x1: t.cols[c + cs], y0: t.rows[r], y1: t.rows[r + rs] }; if ((box.x1 - box.x0) * (box.y1 - box.y0) > W * H * 0.45) huge = true;
+      const own = mine.filter(b => { const x = Math.min(b.x + b.w / 2, b.x + 12), y = b.y - b.size * 0.3; return x >= box.x0 && x < box.x1 && y >= box.y0 && y < box.y1; });
+      row.push({ cs, rs, box, fill: paint_((box.x0 + box.x1) / 2, box.y0 + Math.min(4, (box.y1 - box.y0) / 2)), blocks: own.length ? toBlocks(rowsFor(own).lines, own[0].size, seen, box) : [], pics: loose.filter(p => p.x + p.w / 2 > box.x0 && p.x + p.w / 2 < box.x1 && p.y + p.h / 2 > box.y0 && p.y + p.h / 2 < box.y1 && !under.includes(p)) });
+    } }
+    if (huge || grid.flat().length < 2) continue;
+    for (const c of grid.flat()) for (const p of c.pics) p.taken = true;
+    tables.push({ type: 'grid', y: t.y0, y0: t.y0, y1: t.y1, x0: t.x0, x1: t.x1, grid, cols: t.cols, rows: t.rows });
+  }
+  const plain = bits.filter(b => !tables.some(t => within_(b, t))), shown = loose.filter(p => !p.taken && !under.includes(p)).map(p => ({ type: 'image', pic: p, y: p.y, y0: p.y, y1: p.y + p.h, x0: p.x, x1: p.x + p.w }));
+  const things = [...tables, ...figures.map(f => ({ type: 'figure', y: f.y0, ...f })), ...shown], long = ink.rules.filter(r => !r.up && r.x1 - r.x0 > W * 0.3).map(r => ({ x0: r.x0, x1: r.x1, y0: r.y0 - 1.5, y1: r.y1 + 1.5 })), walls = gutters(plain, [...things, ...long], W, H), { lines } = rowsFor(plain, walls);
+  const alone = ink.rules.filter(r => !r.up && r.x1 - r.x0 > 60 && !things.some(t => t.type !== 'image' && r.y0 > t.y0 - 4 && r.y1 < t.y1 + 4 && r.x0 > t.x0 - 6 && r.x1 < t.x1 + 6) && !lines.some(l => r.y0 - l.y > -1 && r.y0 - l.y < 4 && l.segs.some(s => s.x0 < r.x1 && s.x1 > r.x0 && s.x1 - s.x0 < (r.x1 - r.x0) * 1.3))).map(r => ({ type: 'rule', y: r.y0, y0: r.y0, y1: r.y1, x0: r.x0, x1: r.x1, colour: r.colour }));
+  for (const r of alone) if (!things.some(t => t.type === 'rule' && Math.abs(t.y - r.y) < 3 && t.x0 < r.x1 && r.x0 < t.x1)) things.push(r);
+  // cut the page wherever a gutter starts or ends
+  const cuts = [0]; for (const y of walls.flatMap(w => [w.y0, w.y1]).sort((a, b) => a - b)) if (y - cuts.at(-1) > 14) cuts.push(y); cuts.push(H + 1);
+  const bands = [];
+  for (let i = 0; i + 1 < cuts.length; i++) {
+    const a = cuts[i], b = cuts[i + 1], mid = w => Math.min(w.y1, b) - Math.max(w.y0, a) > (b - a) * 0.5, xs = walls.filter(mid).map(w => w.x), key = xs.map(Math.round).join();
+    if (bands.length && bands.at(-1).key === key) bands.at(-1).y1 = b; else bands.push({ key, xs, y0: a, y1: b });
+  }
+  const last = [];
+  for (const [n, b] of bands.entries()) {
+    const inBand = y => y > b.y0 - (n ? 0 : 99) && y <= b.y1, cols = [-1, ...b.xs, W + 1].slice(0, -1).map((x, i) => ({ from: x, to: [...b.xs, W + 1][i], lines: [], things: [] }));
+    for (const l of lines) if (inBand(l.y - l.size * 0.35)) for (const c of cols) { const s = l.segs.filter(s => (s.x0 + Math.min(s.x1, s.x0 + 20)) / 2 > c.from && s.x0 < c.to - 1); if (s.length) { const by = {}; for (const r of s.flatMap(q => q.runs)) by[r.size] = (by[r.size] || 0) + r.text.length; c.lines.push({ ...l, y: s[0].y ?? l.y, size: +Object.entries(by).sort((p, q) => q[1] - p[1])[0][0], segs: s }); } }
+    for (const t of things) if (inBand((t.y0 + Math.min(t.y1, t.y0 + 20)) / 2)) { const m = (t.x0 + t.x1) / 2; (cols.find(c => m > c.from && m <= c.to) || cols[0]).things.push(t); }
+    const across = []; // something as wide as the page, just above or below the columns
+    if (b.xs.length) for (const c of cols) c.things = c.things.filter(t => { const over = b.xs.some(x => t.x0 < x - 6 && t.x1 > x + 6), up = !cols.some(q => q.lines.some(l => l.y - l.size < t.y0)), down = !cols.some(q => q.lines.some(l => l.y > t.y1 + 2)); if (over && (up || down)) { across.push([up, t]); return false; } return true; });
+    const alone_ = up => { const list = across.filter(a => a[0] === up).map(a => a[1]).sort((p, q) => p.y0 - q.y0); if (list.length) last.push({ key: '', xs: [], cols: [{ from: -1, to: W + 1, x0: Math.min(...list.map(t => t.x0)), x1: Math.max(...list.map(t => t.x1)), blocks: list }] }); };
+    alone_(true);
+    for (const c of cols) {
+      const xs = [...c.lines.flatMap(l => l.segs.flatMap(s => [s.x0, s.x1])), ...c.things.flatMap(t => [t.x0, t.x1])]; if (!xs.length) { c.blocks = []; continue; }
+      c.x0 = Math.max(c.from, Math.min(...xs)); c.x1 = Math.min(c.to, Math.max(...xs)); c.blocks = []; for (const t of c.things) if (t.type === 'rule') { t.x0 = Math.max(t.x0, c.x0); t.x1 = Math.min(t.x1, c.x1); }
+      // words between two objects are read together
+      const order = c.things.sort((p, q) => p.y0 - q.y0), size_ = c.lines[0]?.size || 10; let rest = c.lines.sort((p, q) => p.y - q.y);
+      for (const t of [...order, null]) { const above = t ? rest.filter(l => l.y - l.size * 0.35 < t.y0 + 1) : rest; rest = rest.filter(l => !above.includes(l)); if (above.length) c.blocks.push(...toBlocks(above, size_, seen, c, paint_)); if (t) c.blocks.push(t); }
+    }
+    b.cols = cols.filter(c => c.blocks.length); if (b.cols.length) last.push(b); alone_(false);
+  }
+  return { bands: last, under, width: W, height: H };
+}
+
+/* Rows and columns of words that line up. */
+function columnsOf(part) {
+  const cols = [], most = Math.max(...part.map(l => l.segs.length));
+  // rows with nearly all the columns say where they are; a heading over several columns doesn't
+  for (const s of part.filter(l => l.segs.length >= most * 0.7).flatMap(l => l.segs).sort((a, b) => a.x0 - b.x0)) { const c = cols.at(-1); if (c && s.x0 < c.x1 - 1) c.x1 = Math.max(c.x1, s.x1); else cols.push({ x0: s.x0, x1: s.x1 }); }
+  if (cols.length < 2) return null;
+  const rows = [], right = Math.max(...cols.map(c => c.x1));
+  for (const l of part) {
+    const row = l.segs.length === 1 && rows.length && l.segs[0].x0 > cols[0].x1 ? rows.at(-1) : (rows.push(cols.map(() => [])), rows.at(-1));
+    for (const s of l.segs) { const over = cols.map(c => Math.min(c.x1, s.x1) - Math.max(c.x0, s.x0)), cell = row[over.findIndex(v => v > -1)] || row[over.indexOf(Math.max(...over))]; if (cell.length) cell.push({ ...s.runs[0], text: ' ' }); cell.push(...s.runs); }
+  }
+  return { rows, widths: cols.map((c, n) => (cols[n + 1]?.x0 ?? Math.max(right, c.x1)) - c.x0) };
+}
+
+const HYPHEN = /[\p{L}\d]+(?:-[\p{L}\d]+)+/gu;
+/* How much closer the letters must sit for a line to keep its width in Word's own font. */
+const STAND_IN = { 'Arial': 'sans', 'Verdana': 'sans', 'Arial Narrow': 'narrow', 'Times New Roman': 'serif', 'Georgia': 'serif', 'Courier New': 'mono', 'Calibri': 'carlito', 'Cambria': 'caladea' };
+function tooWide(runs, room) {
+  if (!window.OFFICE_FONTS) return 0;
+  let w = 0, n = 0;
+  for (const r of runs) { const f = face(STAND_IN[wordFont(r.font)], r.bold, r.italic), k = r.size * (r.up || r.down ? 0.6 : 1); for (const ch of r.text) { const g = f.map.get(ch.codePointAt(0)); w += (g ? f.wide(g) : 0.5) * k; n++; } }
+  return n > 3 ? Math.min((w - room + 0.3) / n, runs[0].size * 0.07) : 0;
+}
+
+function toBlocks(lines, body, seen = new Set(), room, paint_ = () => undefined) {
+  const blocks = [], right = Math.max(room?.lines ? room.x1 : 0, ...lines.flatMap(l => l.segs.map(s => s.x1))), left = Math.min(room?.lines ? room.x0 : Infinity, ...lines.flatMap(l => l.segs.map(s => s.x0)));
+  const say = l => l.segs.map(s => s.runs.map(r => r.text).join('')).join(' ');
+  for (const l of lines) for (const m of say(l).matchAll(HYPHEN)) seen.add(m[0].toLowerCase());
+  for (const [i, l] of lines.entries()) if (l.segs.length > 2 && l.segs[0].x0 < left + 14 && l.segs.at(-1).x1 > right - 3 && l.segs.every(s => /\p{L}/u.test(runText(s.runs)) && s.runs.length === 1 && s.runs[0].text.trim().split(' ').length < 3) && [lines[i - 1], lines[i + 1]].some(n => n?.segs.length === 1 && Math.abs(n.y - l.y) < l.size * 1.6)) l.segs = [{ ...l.segs[0], x1: l.segs.at(-1).x1, runs: l.segs.flatMap((s, n) => n ? [{ ...s.runs[0], text: ' ' + s.runs[0].text }] : s.runs) }]; // words spread out to fill a narrow column
   for (let i = 0; i < lines.length;) {
-    // table: neighbouring lines that each hold several separate pieces
-    let j = i, multi = 0;
+    // a table without rules: neighbouring lines that each hold several separate pieces
+    let j = i, multi = 0, most = 0;
     while (j < lines.length) {
-      const near = j === i || lines[j].y - lines[j - 1].y < Math.max(lines[j].size, body) * 3.2;
-      if (!near) break;
-      if (lines[j].segs.length > 1) { multi++; j++; } else if (j > i && lines[j + 1]?.segs.length > 1 && lines[j].y - lines[j - 1].y < lines[j].size * 1.5) j++; else break;
+      const near = j === i || lines[j].y - lines[j - 1].y < Math.max(lines[j].size, body) * 3.2; if (!near) break;
+      if (lines[j].segs.length > 1) { multi++; most = Math.max(most, lines[j].segs.length); j++; } else if (j > i && lines[j + 1]?.segs.length > 1 && lines[j].y - lines[j - 1].y < lines[j].size * 1.5) j++; else break;
     }
-    if (multi >= 2) {
-      const part = lines.slice(i, j), cols = [];
-      for (const s of part.flatMap(l => l.segs).sort((a, b) => a.x0 - b.x0)) {
-        const c = cols.at(-1);
-        if (c && s.x0 < c.x1 - 1) c.x1 = Math.max(c.x1, s.x1); else cols.push({ x0: s.x0, x1: s.x1 });
-      }
-      if (cols.length > 1) {
-        const rows = [];
-        for (const l of part) {
-          const row = l.segs.length === 1 && rows.length ? rows.at(-1) : (rows.push(cols.map(() => [])), rows.at(-1));
-          for (const s of l.segs) {
-            const cell = row[cols.findIndex(c => s.x0 >= c.x0 - 1 && s.x0 <= c.x1 + 1)] || row[0];
-            if (cell.length) cell.push({ ...s.runs[0], text: ' ' });
-            cell.push(...s.runs);
-          }
-        }
-        blocks.push({ type: 'table', y: part[0].y, rows, widths: cols.map((c, n) => (cols[n + 1]?.x0 ?? Math.max(right, c.x1)) - c.x0) });
-        i = j; continue;
-      }
+    if (multi >= 3 || (multi === 2 && most > 2)) {
+      const part = lines.slice(i, j), t = columnsOf(part), leaders = part.filter(l => /\.{4,}|(\. ){4,}|…{2,}/.test(say(l))).length;
+      if (t && leaders < part.length / 2 && t.rows.length > 1) { blocks.push({ type: 'table', y: part[0].y, y0: part[0].y - part[0].size, y1: part.at(-1).y + 3, x0: left, rows: t.rows, widths: t.widths, open: true, size: part[0].size }); i = j; continue; }
     }
-    // paragraph
-    const l = lines[i], runs = l.segs.flatMap((s, n) => n ? [{ ...s.runs[0], text: '\t' }, ...s.runs] : s.runs);
-    const x0 = l.segs[0].x0, x1 = l.segs.at(-1).x1, prev = lines[i - 1], p = blocks.at(-1);
-    const first = runs[0].text.trimStart(), mark = /^([•▪➢✓❖◻□◦○●■‣])\s*/.exec(first);
-    const numbered = /^\(?(\d{1,3}|[a-z])[.)]\s/.test(first);
-    const gap = prev ? l.y - prev.y : 0;
-    if (p?.type === 'text' && !mark && !numbered && l.segs.length === 1 && Math.abs(p.size - l.size) < 0.8 && gap > 0 && gap < l.size * 1.75 && (!p.gap || gap < p.gap * 1.25)
-      && p.x1 > right - (right - left) * 0.2 && (Math.abs(x0 - p.next) < 3 || (p.lines === 1 && Math.abs(x0 - p.x0) < 40)) && p.bold === runs.every(r => r.bold)) {
-      const last = p.runs.at(-1);
-      if (/[A-Za-z]\u00ad$/.test(last.text)) last.text = last.text.slice(0, -1);
-      else if (!/[\s-]$/.test(last.text)) last.text += ' ';
-      p.runs.push(...runs); p.x1 = x1; p.lines++; p.next = x0; p.gap = gap;
+    const l = lines[i], runs = l.segs.flatMap((s, n) => n ? [{ ...s.runs[0], text: '\t' }, ...s.runs] : s.runs), x0 = l.segs[0].x0, x1 = l.segs.at(-1).x1, prev = lines[i - 1], p = blocks.at(-1);
+    const squeeze = l.segs.length === 1 ? tooWide(runs, x1 - x0) : 0, first = runs[0].text.trimStart(), full = p && p.x1 > right - 3, whole = runs.map(r => r.text).join('').trimStart(), mark = /^([•▪➢✓❖◻□◦○●■‣])\s*/.exec(first), numbered = /^(\(?(\d{1,3}|[a-zA-Z])[.)]|\[\d+\])\s/.test(whole), gap = prev ? l.y - prev.y : 0, bold = runs.every(r => r.bold);
+    if (p?.type === 'text' && !mark && !(numbered && Math.abs(x0 - p.x0) < 3 && (p.numbered || !full)) && !((p.end || p.centred) && p.x1 - p.x0 < (right - left) * 0.8) && l.segs.length === 1 && Math.abs(p.size - l.size) < 0.8 && gap > 0 && gap < l.size * 1.9 && (!p.gap || gap < p.gap * 1.22)
+      && p.x1 > right - (right - left) * 0.2 && (Math.abs(x0 - p.next) < 3 || (p.lines === 1 && Math.abs(x0 - p.x0) < 40)) && (p.bold === bold || (p.bold && runs[0].bold && full)) && !p.tabs.length) {
+      const tail = p.runs.at(-1), word = /([\p{L}\d-]*\p{L})-$/u.exec(tail.text)?.[1], next = /^[\p{Ll}]+/u.exec(whole)?.[0];
+      if (/\u00ad$/.test(tail.text)) tail.text = tail.text.slice(0, -1);
+      else if (word && next) { if (!seen.has(`${word}-${next}`.toLowerCase())) tail.text = tail.text.slice(0, -1); }
+      else if (!/[\s-]$/.test(tail.text)) tail.text += ' ';
+      const same = (a, b) => a.bold === b.bold && a.italic === b.italic && a.colour === b.colour && a.link === b.link && a.font === b.font && Math.abs(a.size - b.size) < 0.5 && !a.up === !b.up && !a.down === !b.down;
+      for (const r of runs) { const z = p.runs.at(-1); if (same(z, r)) z.text += r.text; else p.runs.push({ ...r }); }
+      p.bold = bold; p.x1 = x1; p.far = Math.max(p.far, x1); p.full += Math.abs(right - x1) < 2 ? 1 : 0; p.lines++; p.squeeze = Math.max(p.squeeze, squeeze); p.next = x0; p.gap = Math.max(p.gap || 0, gap); p.y1 = l.y;
     } else {
-      if (mark) runs[0] = { ...runs[0], text: first.slice(mark[0].length) };
-      const centred = Math.abs((x0 - left) - (right - x1)) < 6 && x0 - left > (right - left) * 0.08;
-      blocks.push({ type: 'text', y: l.y, runs, size: l.size, x0, next: x0, x1, lines: 1, bullet: !!mark, indent: x0 - left, centred, bold: runs.every(r => r.bold), space: prev ? Math.max(0, gap - l.size * 1.35) : 0 });
+      const copy = runs.map(r => ({ ...r })); if (mark) copy[0].text = first.slice(mark[0].length);
+      const space = mark && copy[0].text === '' ? copy.shift() && 0 : 0; if (mark && copy[0]) copy[0].text = copy[0].text.trimStart();
+      const text0 = mark ? x0 + l.size * 1.4 : x0, box = room || { x0: left, x1: right }, centred = Math.abs((x0 - box.x0) - (box.x1 - x1)) < Math.max(4, (box.x1 - box.x0) * 0.02) && x0 - box.x0 > (box.x1 - box.x0) * 0.04, end = !centred && box.x1 - x1 < 6 && x0 - box.x0 > (box.x1 - box.x0) * 0.35;
+      blocks.push({ type: 'text', squeeze, y: l.y, y0: l.y - l.size, y1: l.y, runs: copy.length ? copy : [{ ...runs[0], text: '' }], size: l.size, x0, next: text0, x1, far: x1, full: Math.abs(right - x1) < 2 ? 1 : 0, lines: 1, numbered, bullet: !!mark, sign: mark?.[1], indent: x0 - left, centred, end, bold, tabs: l.segs.slice(1).map(s => s.x0), left, right, shade: paint_((x0 + x1) / 2, l.y - l.size * 0.3) });
     }
     i++;
   }
@@ -262,6 +429,7 @@ async function pagePictures(page) {
 }
 
 function wordFont(n) {
+  if (/arial ?narrow|helvetica.*(cond|narrow)/i.test(n)) return 'Arial Narrow';
   if (/arial|helvet/i.test(n)) return 'Arial';
   if (/times|roman|serif(?!.*sans)/i.test(n) && !/sans/i.test(n)) return 'Times New Roman';
   if (/calibri|carlito/i.test(n)) return 'Calibri';
@@ -269,68 +437,126 @@ function wordFont(n) {
   if (/georgia/i.test(n)) return 'Georgia';
   if (/cour|mono|consol/i.test(n)) return 'Courier New';
   if (/verdana/i.test(n)) return 'Verdana';
-  return 'Calibri';
+  return { serif: 'Times New Roman', mono: 'Courier New', carlito: 'Calibri', caladea: 'Cambria', narrow: 'Arial Narrow' }[familyOf(n)] || 'Arial';
+}
+
+/* Blocks as Word paragraphs and tables. ctx: {x0, x1} of the column, and where the last thing ended. */
+const T20 = v => Math.round(v * 20); // points to Word's twentieths
+function wordBlocks(D, blocks, box, body, pageHeight, cell) {
+  const out = []; let at = box.top;
+  const run = (r, dark, by = 0) => new D.TextRun({ text: r.text.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g, ''), bold: r.bold, italics: r.italic, size: Math.max(2, Math.round(r.size * 2)), font: wordFont(r.font), color: r.colour === 'ffffff' && !dark ? undefined : r.colour, underline: r.link ? {} : undefined, characterSpacing: by > 0.02 ? -Math.ceil(by * 20) : undefined, superScript: r.up || undefined, subScript: r.down || undefined });
+  const spans = (runs, dark, by) => runs.map(r => r.link ? new D.ExternalHyperlink({ link: r.link, children: [run(r, dark, by)] }) : run(r, dark, by));
+  const isDark = c => { if (!c) return false; const [r, g, b] = hexRgb(c.slice(1)); return 0.299 * r + 0.587 * g + 0.114 * b < 140; };
+  const before = y => { const n = Math.max(0, y - at); return T20(Math.min(n, pageHeight) * (box.tight ? 0.84 : 1)); }, thin = (extra = {}) => new D.Paragraph({ spacing: { before: 0, after: 0, line: 20, lineRule: 'exact' }, ...extra, children: extra.children || [] });
+  const none = { style: 'none', size: 0, color: 'auto' }, clear = { top: none, bottom: none, left: none, right: none, insideHorizontal: none, insideVertical: none };
+  const wideOf = box.x1 - box.x0;
+  for (const b of blocks) {
+    if (b.type === 'rule') { out.push(new D.Paragraph({ spacing: { before: before(b.y - 1), after: 0, line: 20, lineRule: 'exact' }, indent: { left: T20(Math.max(0, b.x0 - box.x0)), right: T20(Math.max(0, box.x1 - b.x1)) }, border: { bottom: { style: 'single', size: Math.max(4, Math.round((b.y1 - b.y0) * 8)), color: b.colour.slice(1), space: 0 } }, children: [] })); at = Math.max(at, b.y + 1); continue; }
+    if (b.type === 'image') {
+      const k = Math.min(1, wideOf / b.w, (pageHeight - 60) / b.h), mid = Math.abs((b.x0 + b.x1) / 2 - (box.x0 + box.x1) / 2) < 12;
+      out.push(new D.Paragraph({ spacing: { before: before(b.y0), after: 0 }, alignment: mid ? 'center' : 'left', indent: mid ? undefined : { left: T20(Math.max(0, Math.min(b.x0 - box.x0, wideOf - b.w * k))) }, children: [new D.ImageRun({ type: b.kind, data: b.data, transformation: { width: b.w * k / 0.75, height: b.h * k / 0.75 } })] })); at = Math.max(at, b.y1); continue;
+    }
+    if (b.type === 'table' || b.type === 'grid') {
+      const gap = before(b.y0); if (gap > 30 || !out.length) out.push(thin({ spacing: { before: Math.max(0, gap - 20), after: 0, line: 20, lineRule: 'exact' } }));
+      if (b.type === 'table') {
+        const total = b.widths.reduce((x, y) => x + y), k = Math.min(1, wideOf / total), w = b.widths.map((x, i) => T20(x * k) + (i === b.widths.length - 1 ? 90 : 0)), rule = { style: 'single', size: 6, color: '000000' };
+        out.push(new D.Table({ layout: 'fixed', columnWidths: w, width: { size: w.reduce((x, y) => x + y), type: 'dxa' }, indent: { size: T20(Math.max(0, Math.min((b.x0 ?? box.x0) - box.x0, wideOf - total * k))), type: 'dxa' }, borders: b.y1 && b.type === 'table' && b.x1 ? { ...clear, top: rule, bottom: rule } : clear, margins: { left: 0, right: 60, top: 0, bottom: 0 },
+          rows: b.rows.map(r => new D.TableRow({ children: r.map((c, i) => new D.TableCell({ width: { size: w[i], type: 'dxa' }, borders: b.x1 ? undefined : { top: none, bottom: none, left: none, right: none }, children: [new D.Paragraph({ spacing: { before: 0, after: 0 }, children: spans(c) })] })) })) }));
+      } else {
+        const k = Math.min(1, (wideOf + 12) / (b.cols.at(-1) - b.cols[0])), w = b.cols.slice(1).map((x, i) => Math.max(40, T20((x - b.cols[i]) * k))), line = { style: 'single', size: 4, color: '808080' };
+        out.push(new D.Table({ layout: 'fixed', columnWidths: w, width: { size: w.reduce((x, y) => x + y), type: 'dxa' }, indent: { size: T20(Math.max(-6, b.x0 - box.x0)), type: 'dxa' }, margins: { left: 0, right: 0, top: 0, bottom: 0 }, borders: { top: line, bottom: line, left: line, right: line, insideHorizontal: line, insideVertical: line },
+          rows: b.grid.map((r, n) => new D.TableRow({ cantSplit: true, height: { value: Math.max(20, T20(b.rows[n + 1] - b.rows[n]) - (box.tight ? 26 : 20)), rule: 'atLeast' }, children: r.map(c => {
+            const kids = [...c.pics.filter(p => p.data).map(p => ({ type: 'image', ...p, x0: p.x, x1: p.x + p.w, y0: p.y, y1: p.y + p.h })), ...c.blocks].sort((p, q) => p.y0 - q.y0), near = Math.max(0, Math.min(8, Math.min(...c.blocks.map(q => q.x0), c.box.x0 + 3) - c.box.x0));
+            const inner = wordBlocks(D, kids, { x0: c.box.x0 + near, x1: c.box.x1 - 1, top: c.box.y0 + 1 }, body, c.box.y1 - c.box.y0 + 60, { dark: isDark(c.fill) });
+            return new D.TableCell({ columnSpan: c.cs, rowSpan: c.rs, margins: { left: T20(near), right: 10, top: 0, bottom: 0 }, shading: c.fill ? { type: 'clear', color: 'auto', fill: c.fill.slice(1) } : undefined, children: inner.length ? inner : [thin()] });
+          }) })).filter(Boolean) }));
+      }
+      out.push(thin()); at = Math.max(at, b.y1 + 1); continue;
+    }
+    const pitch = b.lines > 1 ? (b.y1 - b.y) / (b.lines - 1) : b.size * 1.18, top = b.y - pitch * 0.8, big = b.size / body, short = b.lines <= 2 && !b.bullet && !cell, dark = cell?.dark || isDark(b.shade), text = b.runs.map(r => r.text).join('');
+    const first = b.x0 - box.x0, rest = (b.lines > 1 || b.bullet ? b.next : b.x0) - box.x0, hung = b.bullet && rest > first + 3, justified = b.lines > 2 && b.full >= b.lines - 1 && !b.centred;
+    out.push(new D.Paragraph({
+      children: spans(b.bullet ? [{ ...b.runs[0], text: hung ? `${b.sign}\t` : `${b.sign} `, link: null }, ...b.runs] : b.runs, dark, b.squeeze), spacing: { before: before(top), after: 0, line: Math.max(20, T20(pitch * (box.tight ? 0.978 : 1))), lineRule: 'exact' },
+      heading: !short || text.length > 160 ? undefined : big > 1.6 ? 'Heading1' : big > 1.18 || (b.bold && big > 1.04) ? 'Heading2' : undefined,
+      alignment: b.centred && b.lines <= 4 ? 'center' : b.end ? 'right' : justified ? 'both' : 'left', shading: b.shade && !cell ? { type: 'clear', color: 'auto', fill: b.shade.slice(1) } : undefined,
+      indent: b.centred || b.end ? undefined : { left: T20(Math.max(0, rest)), ...(first < rest - 1 ? { hanging: Math.max(0, T20(Math.max(0, rest) - Math.max(0, first))) } : first > rest + 1 ? { firstLine: T20(first - Math.max(0, rest)) } : {}), right: b.lines > 1 && !cell && box.x1 - b.far > 8 ? T20(box.x1 - b.far - 3) : 0 },
+      tabStops: hung ? [{ type: 'left', position: T20(Math.max(1, rest)) }] : b.tabs.length ? b.tabs.map(x => ({ type: 'left', position: T20(x - box.x0) })) : undefined,
+    }));
+    at = Math.max(at, b.y1 + pitch * 0.2);
+  }
+  return out;
 }
 
 async function pdfToWord(file, o, step) {
-  await need('docx');
-  const D = docx, pdf = await readPdf(file, o.password), sections = [];
-  let words = 0, scans = 0;
-  const T = v => Math.max(0, Math.round(v * 20)); // points to Word's twentieths
+  await need('docx', 'zip', 'office');
+  const D = docx, pdf = await readPdf(file, o.password), sections = [], seen = new Set(); let words = 0, scans = 0, drawnPages = 0;
   for (let n = 1; n <= pdf.numPages; n++) {
-    const page = await pdf.getPage(n), v = page.getViewport({ scale: 1 });
-    const setup = margin => ({ page: { size: { width: T(v.width), height: T(v.height) }, margin } });
-    if (o.mode === 'picture') {
-      const c = await drawPage(page, 2);
-      sections.push({ properties: setup({ top: 0, bottom: 0, left: 0, right: 0, header: 0, footer: 0 }), children: [new D.Paragraph({ children: [new D.ImageRun({ type: 'jpg', data: await bytes(await canvasBlob(c, 'jpg', 0.88)), transformation: { width: v.width / 0.75, height: v.height / 0.75 },
-        floating: { horizontalPosition: { offset: 0 }, verticalPosition: { offset: 0 } } })] })] });
-      page.cleanup(); await step(n, pdf.numPages); continue;
-    }
-    let pics = await pagePictures(page), info = await pageLines(page);
-    if (!info.lines.length && pics.length && o.ocr) {
-      const read = await scanLines(page, p => step(n - 1 + p, pdf.numPages));
-      if (read.lines.length) { info = read; pics = []; scans++; }
-    }
-    const all = info.lines.flatMap(l => l.segs);
-    words += all.length;
-    const weight = {}; for (const r of all.flatMap(s => s.runs)) { const k = Math.round(r.size * 2) / 2; weight[k] = (weight[k] || 0) + r.text.length; }
-    const body = +(Object.entries(weight).sort((a, b) => b[1] - a[1])[0]?.[0] || 11);
-    const blocks = info.lines.length ? readingOrder(info).flatMap(b => toBlocks(b, body)) : [];
-    for (const p of pics.sort((a, b) => a.y - b.y)) { const i = blocks.findIndex(b => b.y > p.y); i < 0 ? blocks.push(p) : blocks.splice(i, 0, p); }
-    const left = Math.min(90, Math.max(18, Math.min(...all.map(s => s.x0), ...pics.map(p => p.x), 72))), top = Math.min(90, Math.max(18, Math.min(info.lines[0] ? info.lines[0].y - info.lines[0].size : 72, pics[0]?.y ?? 72)));
-    const room = v.width - left * 2;
-    const run = r => new D.TextRun({ text: r.text.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g, ''), bold: r.bold, italics: r.italic, size: Math.max(2, Math.round(r.size * 2)), font: wordFont(r.font), color: r.colour, underline: r.link ? {} : undefined });
-    const spans = runs => runs.map(r => r.link ? new D.ExternalHyperlink({ link: r.link, children: [run(r)] }) : run(r));
-    const children = [];
-    for (const b of blocks) {
-      if (b.type === 'image') {
-        const k = Math.min(1, room / b.w, (v.height - 80) / b.h);
-        children.push(new D.Paragraph({ children: [new D.ImageRun({ type: b.kind, data: await bytes(b.blob), transformation: { width: b.w * k / 0.75, height: b.h * k / 0.75 } })] }));
-      } else if (b.type === 'table') {
-        const total = b.widths.reduce((x, y) => x + y), k = Math.min(1, room / total), w = b.widths.map(x => T(x * k));
-        children.push(new D.Table({ columnWidths: w, width: { size: w.reduce((x, y) => x + y), type: D.WidthType.DXA }, rows: b.rows.map(r => new D.TableRow({ children: r.map((c, i) => new D.TableCell({ width: { size: w[i], type: D.WidthType.DXA }, children: [new D.Paragraph({ children: spans(c) })] })) })) }));
-        children.push(new D.Paragraph({ spacing: { before: 0, after: 0, line: 120, lineRule: 'exact' }, children: [] }));
-      } else {
-        const big = b.size / body, short = b.lines <= 2 && !b.bullet;
-        children.push(new D.Paragraph({
-          children: spans(b.runs), spacing: { before: T(Math.min(b.space, 40)), after: 0 },
-          heading: short && big > 1.6 ? 'Heading1' : short && big > 1.12 ? 'Heading2' : undefined,
-          alignment: b.centred && b.lines <= 3 ? 'center' : 'left',
-          bullet: b.bullet ? { level: Math.min(3, Math.floor(Math.max(0, b.indent - 20) / 30)) } : undefined,
-          indent: !b.bullet && !b.centred && b.indent > 8 && b.indent < room / 2 ? { left: T(b.indent) } : undefined,
-        }));
+    const page = await pdf.getPage(n), v = page.getViewport({ scale: 1 }), size_ = { width: T20(v.width), height: T20(v.height) };
+    const whole = async () => { const c = await drawPage(page, 2); sections.push({ properties: { type: 'nextPage', page: { size: size_, margin: { top: 0, bottom: 0, left: 0, right: 0, header: 0, footer: 0 } } }, children: [new D.Paragraph({ children: [new D.ImageRun({ type: 'jpg', data: await bytes(await canvasBlob(c, 'jpg', 0.88)), transformation: { width: v.width / 0.75, height: v.height / 0.75 }, floating: { horizontalPosition: { offset: 0 }, verticalPosition: { offset: 0 } } })] })] }); };
+    if (o.mode === 'picture') { await whole(); page.cleanup(); await step(n, pdf.numPages); continue; }
+    let pics = await pagePictures(page), info = await pageLines(page), ink = await pageInk(page);
+    if (!info.lines.length && pics.length && o.ocr) { const read = await scanLines(page, p => step(n - 1 + p, pdf.numPages)); if (read.lines.length) { info = read; pics = []; ink = undefined; scans++; } }
+    if (info.sideways > 15 && info.sideways > info.bits.length) { await whole(); drawnPages++; page.cleanup(); await step(n, pdf.numPages); continue; } // a page printed on its side
+    words += info.lines.length;
+    const weight = {}; for (const r of info.bits) { const k = Math.round(r.size * 2) / 2; weight[k] = (weight[k] || 0) + r.text.length; }
+    const body = +(Object.entries(weight).sort((a, b) => b[1] - a[1])[0]?.[0] || 11), lay = pageLayout(info, ink, pics, seen);
+    for (const p of pics) p.data = await bytes(p.blob);
+    const all = lay.bands.flatMap(b => b.cols.flatMap(c => c.blocks)); let sharp;
+    for (const b of all) {
+      if (b.type === 'image') Object.assign(b, { data: b.pic.data, kind: b.pic.kind, w: b.pic.w, h: b.pic.h });
+      if (b.type === 'figure') { // drawings come through as a sharp picture of that part of the page
+        sharp ||= await drawPage(page, Math.min(3, 4000 / Math.max(v.width, v.height))); const k = sharp.width / v.width, w = b.x1 - b.x0, h = b.y1 - b.y0, c = el('canvas', { width: Math.max(1, Math.round(w * k)), height: Math.max(1, Math.round(h * k)) });
+        c.getContext('2d').drawImage(sharp, b.x0 * k, b.y0 * k, c.width, c.height, 0, 0, c.width, c.height); const s = await compact(c); Object.assign(b, { type: 'image', data: await bytes(s.blob), kind: s.kind, w, h });
       }
     }
-    if (!children.length) children.push(new D.Paragraph({}));
-    const m = T(left); sections.push({ properties: setup({ top: T(top), bottom: T(36), left: m, right: m }), children });
+    const top = Math.min(...all.map(b => b.type === 'text' ? b.y - (b.gap || b.size * 1.18) * 0.8 : b.y0), v.height * 0.5), behind = [];
+    for (const p of lay.under) behind.push(new D.ImageRun({ type: p.kind, data: p.data, transformation: { width: p.w / 0.75, height: p.h / 0.75 }, floating: { behindDocument: true, horizontalPosition: { relative: 'page', offset: Math.round(p.x * 12700) }, verticalPosition: { relative: 'page', offset: Math.round(p.y * 12700) } } }));
+    // the page number and what sits beside it become a real footer
+    const final = lay.bands.at(-1), foot = [], bottom = T20(12); let lift = 0;
+    if (final?.cols.length === 1) { const list = final.cols[0].blocks; while (list.length && foot.length < 3 && list.at(-1).type === 'text' && list.at(-1).lines < 3 && list.at(-1).y > v.height * 0.9) foot.unshift(list.pop()); const over = list.at(-1) || lay.bands.at(-2)?.cols.flatMap(c => c.blocks).sort((a, b) => a.y1 - b.y1).at(-1); if (foot.length && over && foot[0].y - foot[0].size * 1.5 < over.y1) list.push(...foot.splice(0)); }
+    const footer = () => ({ default: new D.Footer({ children: foot.length ? wordBlocks(D, foot, { x0: sides[0], x1: sides[1] + 2, top: foot[0].y - foot[0].size }, body, v.height) : [new D.Paragraph({ spacing: { before: 0, after: 0, line: 20, lineRule: 'exact' } })] }) });
+    if (foot.length) lift = T20(Math.max(4, v.height - foot.at(-1).y1 - foot.at(-1).size * 0.3));
+    let end = Math.max(6, top); const sides = [Math.min(...lay.bands.map(b => b.cols[0].x0)), Math.max(...lay.bands.map(b => b.cols.at(-1).x1))];
+    for (const b of lay.bands) { b.cols[0].x0 = sides[0]; for (const [i, c] of b.cols.entries()) c.x1 = b.cols[i + 1] ? Math.max(c.x1, Math.min(b.cols[i + 1].x0 - 8, c.to)) : sides[1]; }
+    // a page that is full to the last line gets slightly closer spacing, so small font differences don't push it over
+    const tight = Math.max(0, ...lay.bands.flatMap(b => b.cols.flatMap(c => c.blocks.map(q => q.y1)))) > (foot.length ? foot[0].y - foot[0].size : v.height - 12) - body * 4.5;
+    for (const [i, b] of lay.bands.entries()) {
+      if (!b.cols.some(c => c.blocks.length) && (i || lay.bands.length > 1)) continue;
+      const x0 = Math.min(...b.cols.map(c => c.x0)), x1 = Math.max(...b.cols.map(c => c.x1)), children = [], many = b.cols.length > 1;
+      if (i && (many || lay.bands[i - 1].cols.length > 1)) { // the space above columns is a strip of its own
+        const room = Math.min(...b.cols.map(c => { const q = c.blocks[0]; return q.type === 'text' ? q.y - (q.gap || q.size * 1.18) * 0.8 : q.y0; })) - end - 3;
+        if (room > 1) { sections.push({ footers: footer(), properties: { type: 'continuous', page: { size: size_, margin: { top: T20(Math.max(6, top)), bottom, left: T20(Math.max(0, x0)), right: T20(Math.max(0, v.width - x1 - 2)), header: 0, footer: lift } } }, children: [new D.Paragraph({ spacing: { before: 0, after: 0, line: T20(room), lineRule: 'exact' } })] }); end += room + 2; }
+      }
+      let low = end;
+      for (const [k, c] of b.cols.entries()) {
+        const near = { x0: c.x0, x1: c.x1 + 2, top: end, tight }, made = wordBlocks(D, c.blocks, near, body, v.height);
+        if (k) children.push(new D.Paragraph({ spacing: { before: 0, after: 0, line: 20, lineRule: 'exact' }, children: [new D.ColumnBreak()] }));
+        children.push(...made); low = Math.max(low, ...c.blocks.map(q => q.type === 'text' ? q.y1 + (q.gap || q.size * 1.18) * 0.2 : q.y1));
+      }
+      if (!i && behind.length) children.unshift(new D.Paragraph({ spacing: { before: 0, after: 0, line: 20, lineRule: 'exact' }, children: behind }));
+      const next = q => b.cols[q + 1] ? Math.max(4, b.cols[q + 1].x0 - b.cols[q].x1 - 2) : 0;
+      sections.push({ footers: footer(), properties: { type: i ? 'continuous' : 'nextPage', page: { size: size_, margin: { top: T20(Math.max(6, top)), bottom, left: T20(Math.max(0, x0)), right: T20(Math.max(0, v.width - x1 - 2)), header: 0, footer: lift } },
+        column: many ? { count: b.cols.length, equalWidth: false, children: b.cols.map((c, q) => new D.Column({ width: T20(c.x1 - c.x0 + 2), space: T20(next(q)) })) } : undefined }, children: children.length ? children : [new D.Paragraph({})] });
+      end = low;
+    }
+    if (!lay.bands.length) sections.push({ properties: { type: 'nextPage', page: { size: size_ } }, children: [new D.Paragraph({ children: behind })] });
     page.cleanup(); await step(n, pdf.numPages);
   }
   pdf.destroy();
-  const black = { run: { color: '000000' } };
-  const doc = new D.Document({ sections, styles: { default: { heading1: black, heading2: black } } });
-  return [make(`${stem(file.name)}.docx`, await D.Packer.toBlob(doc), o.mode === 'picture' ? '' : scans ? `Read from ${scans === 1 ? 'a scanned page' : `${scans} scanned pages`}, so check it for mistakes` : !words ? 'This is a scan, so its pages came through as pictures' : '')];
+  const black = { run: { color: '000000' } }, doc = new D.Document({ sections, styles: { default: { heading1: black, heading2: black } } });
+  const note = o.mode === 'picture' ? '' : scans ? `Read from ${scans === 1 ? 'a scanned page' : `${scans} scanned pages`}, so check it for mistakes` : !words ? 'This is a scan, so its pages came through as pictures' : drawnPages ? `${plural(drawnPages, 'sideways page')} came through as pictures` : '';
+  // the library ends each section with an empty line; make those take no room
+  const zip = await JSZip.loadAsync(await D.Packer.toBlob(doc)), main = 'word/document.xml';
+  zip.file(main, (await zip.file(main).async('string')).replace(/<w:p><w:pPr><w:sectPr/g, '<w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="20" w:lineRule="exact"/><w:sectPr'));
+  return [make(`${stem(file.name)}.docx`, await zip.generateAsync({ type: 'blob', compression: 'DEFLATE' }), note)];
 }
 
+/* The words of a page in reading order. Words inside drawings come last. */
+const runText = r => r.map(x => x.text).join('');
+function layoutText({ bands }) {
+  const say = b => b.type === 'text' ? (b.bullet ? `${b.sign} ` : '') + runText(b.runs).trim() : b.type === 'table' ? b.rows.map(r => r.map(c => runText(c).trim()).join('\t')).join('\n') : b.type === 'grid' ? b.grid.map(r => r.map(c => c.blocks.map(say).join(' ').replace(/\s*\n\s*/g, ' ')).join('\t')).filter(t => t.trim()).join('\n') : '';
+  return bands.flatMap(b => b.cols.flatMap(c => c.blocks.map(say))).filter(Boolean).join('\n');
+}
 /* ---------- the tools ---------- */
 const pdfTool = t => tool({ cat: 'pdf', accept: ['pdf'], ...t });
 
@@ -353,10 +579,10 @@ pdfTool({ id: 'pdf-to-image', name: 'PDF to images', desc: 'Save each page as a 
 
 pdfTool({ id: 'pdf-to-text', name: 'PDF to text', desc: 'Pull all the text out of a PDF.', icon: 'type', words: 'extract txt', each: true, opts: [PASSWORD],
   async run(f, o, step) {
-    const pdf = await readPdf(f, o.password), pages = [];
+    const pdf = await readPdf(f, o.password), pages = [], seen = new Set();
     for (let n = 1; n <= pdf.numPages; n++) {
-      const info = await pageLines(await pdf.getPage(n));
-      pages.push(readingOrder(info).flat().map(l => l.segs.map(s => s.runs.map(r => r.text).join('')).join('\t')).join('\n'));
+      const page = await pdf.getPage(n), info = await pageLines(page, 1);
+      pages.push(layoutText(pageLayout(info, await pageInk(page), [], seen))); page.cleanup();
       await step(n, pdf.numPages);
     }
     pdf.destroy();

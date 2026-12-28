@@ -124,6 +124,7 @@
   for (const [id, text] of Object.entries({
     'markdown-to-word': 'Headings, lists, tables, links and bold text become real Word styles, so you can restyle the whole document at once.',
     'markdown-to-pdf': 'Headings, lists, tables and links are laid out on pages ready to send or print.',
+    'slides-to-pdf': 'Each slide becomes a page, with its pictures, tables and charts. Animations and videos can’t move in a PDF, so you get the finished slide.',
     'slides-to-text': 'You get the words from every slide in order, with the speaker notes. Pictures and designs are left out.',
     'file-base64': 'Paste the result into HTML or CSS to include the file without a separate download. It comes out about a third larger than the original.',
   })) byId(id).about ||= text;

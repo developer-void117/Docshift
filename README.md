@@ -1,6 +1,6 @@
 # Docshift
 
-64 tools for PDFs, documents, images, data, text and files. Everything runs in the browser and nothing is uploaded.
+65 tools for PDFs, documents, images, data, text and files. Everything runs in the browser and nothing is uploaded.
 
 **[Open the website](https://developer-void117.github.io/Docshift/)** or **[download the Windows app](https://github.com/developer-void117/Docshift/releases/latest/download/Docshift.exe)**
 
@@ -17,6 +17,7 @@ To put it online, upload this folder to any static host such as GitHub Pages, Ne
 - `js/core.js`: shared helpers, saved data and the tool list.
 - `js/app.js`: menu, home page, search and the shared tool layouts.
 - `js/art.js`: the drawings for tools and files. Give a new tool a scene there.
+- `js/paper.js`: draws PDF pages with its own fonts. `word.js`, `slides.js` and `sheets.js` use it to turn Office files into PDFs.
 - `js/pdf.js`, `docs.js`, `images.js`, `scan.js`, `text.js`: the tools.
 - `vendor/`: the open-source libraries, with their licences.
 
@@ -36,9 +37,11 @@ Finished files (the last 60, up to 400 MB), favourites, unfinished text and choi
 
 ## Limits
 
-- PDF to Word is worked out from the layout, so complex designs need touching up.
+- PDF to Word is worked out from the layout. Reports and papers keep their columns, tables and pictures. Dense forms and page designs need touching up.
+- Office files use built-in fonts with the same letter widths as Arial, Times New Roman, Courier New, Calibri and Cambria. Other fonts are swapped for the closest of these.
+- Excel to PDF doesn't show colours that come from conditional formatting. EMF and WMF pictures in Office files are skipped.
 - Text recognition reads printed English and similar Latin letters.
-- Older `.doc` and `.ppt` files, and PowerPoint to PDF, aren't supported in the browser.
+- Older `.doc` and `.ppt` files aren't supported in the browser.
 
 
 ## Windows app

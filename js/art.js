@@ -59,7 +59,7 @@
 
   const pairs = {
     'pdf-to-word': ['PDF', 'DOC'], 'pdf-to-image': ['PDF', 'JPG'], 'pdf-to-text': ['PDF', 'TXT'], 'pdf-to-excel': ['PDF', 'XLS'], 'word-to-pdf': ['DOC', 'PDF'], 'convert-document': ['DOC', 'HTML'], 'markdown-to-word': ['MD', 'DOC'], 'markdown-to-pdf': ['MD', 'PDF'],
-    'slides-to-text': ['PPT', 'TXT'], 'excel-to-pdf': ['XLS', 'PDF'], 'convert-image': ['JPG', 'PNG'], 'image-to-pdf': ['JPG', 'PDF'], spreadsheet: ['XLS', 'CSV'], 'json-csv': ['JSON', 'CSV'], 'json-yaml': ['JSON', 'YAML'], 'file-base64': ['PNG', 'CODE'],
+    'slides-to-text': ['PPT', 'TXT'], 'slides-to-pdf': ['PPT', 'PDF'], 'excel-to-pdf': ['XLS', 'PDF'], 'convert-image': ['JPG', 'PNG'], 'image-to-pdf': ['JPG', 'PDF'], spreadsheet: ['XLS', 'CSV'], 'json-csv': ['JSON', 'CSV'], 'json-yaml': ['JSON', 'YAML'], 'file-base64': ['PNG', 'CODE'],
   };
   const scenes = {
     'merge-pdf': a => a.file('PDF', 6, 11, -14, 0.9) + a.file('PDF', 36, 4, 14, 0.9) + a.badge('plus', 36, 44, 11, 'blue'),

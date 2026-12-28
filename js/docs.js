@@ -118,7 +118,8 @@ async function htmlToWord(html, name) {
   return make(`${stem(name)}.docx`, await D.Packer.toBlob(doc));
 }
 
-async function convertDoc(file, to) {
+async function convertDoc(file, to, step) {
+  if (to === 'pdf' && extOf(file.name) === 'docx') return wordToPdf(file, step);
   const from = extOf(file.name), html = await toHtml(file), name = file.name;
   if (to === 'pdf') return htmlToPdf(html, name);
   if (to === 'docx') return htmlToWord(html, name);
@@ -180,14 +181,17 @@ function docx_preview() { return previewLib; }
 
 const docTool = t => tool({ cat: 'docs', each: true, ...t });
 docTool({ id: 'word-to-pdf', name: 'Word to PDF', desc: 'Turn a Word document into a PDF.', icon: 'file-text', words: 'docx convert', accept: ['docx'],
-  opts: [{ id: 'how', label: 'Method', choices: [['quick', 'Quick: clean, simple layout'], ['print', 'Closer to the original, using the print window']] }],
-  about: 'Quick keeps headings, lists, tables and pictures but uses its own fonts and spacing. For fonts, colours and spacing closer to the original, or for Hindi, Chinese, Arabic and similar scripts, choose the print window and pick “Save as PDF” there.',
-  async run(f, o) { if (o.how === 'print') { await printWord(f); return { message: 'In the print window, choose “Save as PDF” as the printer.' }; } return [await convertDoc(f, 'pdf')]; } });
+  opts: [{ id: 'how', label: 'Method', choices: [['exact', 'Like the original'], ['print', 'Use the print window']] }],
+  about: 'Pages, fonts, colours, headers, tables and pictures are kept close to the original. Common Office fonts are swapped for free ones with the same letter widths. Words in Hindi, Chinese, Arabic and similar scripts are added as pictures; to keep them selectable, choose the print window and pick “Save as PDF” there.',
+  async run(f, o, step) { if (o.how === 'print') { await printWord(f); return { message: 'In the print window, choose “Save as PDF” as the printer.' }; } return [await convertDoc(f, 'pdf', step)]; } });
 docTool({ id: 'convert-document', name: 'Document converter', desc: 'Change between Word, PDF, Markdown, HTML and text.', icon: 'refresh-cw', words: 'docx md html txt', accept: ['docx', 'md', 'html', 'txt'],
   opts: [{ id: 'to', label: 'Convert to', choices: [['pdf', 'PDF'], ['docx', 'Word (.docx)'], ['md', 'Markdown'], ['html', 'Web page (.html)'], ['txt', 'Plain text']] }],
-  async run(f, o) { if (extOf(f.name) === o.to) throw new Problem('It’s already in that format.'); return [await convertDoc(f, o.to)]; } });
+  async run(f, o, step) { if (extOf(f.name) === o.to) throw new Problem('It’s already in that format.'); return [await convertDoc(f, o.to, step)]; } });
 docTool({ id: 'markdown-to-word', name: 'Markdown to Word', desc: 'Turn a Markdown file into a styled Word document.', icon: 'file-type', words: 'md docx', accept: ['md'], run: async f => [await convertDoc(f, 'docx')] });
 docTool({ id: 'markdown-to-pdf', name: 'Markdown to PDF', desc: 'Turn a Markdown file into a tidy PDF.', icon: 'file-text', words: 'md', accept: ['md'], run: async f => [await convertDoc(f, 'pdf')] });
+docTool({ id: 'slides-to-pdf', name: 'PowerPoint to PDF', desc: 'Turn a slide deck into a PDF, one slide per page.', icon: 'presentation', words: 'pptx slides ppt convert deck', accept: ['pptx'],
+  opts: [{ id: 'hidden', label: 'Include hidden slides', type: 'check' }], run: async (f, o, step) => [await slidesToPdf(f, o, step)],
+  about: 'Text, shapes, pictures, tables and simple charts are kept. Animations, videos and shadows aren’t. Older .ppt files need saving as .pptx first.' });
 docTool({ id: 'slides-to-text', name: 'PowerPoint to text', desc: 'Pull the words and notes out of a slide deck.', icon: 'presentation', words: 'pptx slides extract', accept: ['pptx'],
   async run(f) {
     await need('zip');
@@ -209,13 +213,13 @@ docTool({ id: 'slides-to-text', name: 'PowerPoint to text', desc: 'Pull the word
 
 /* ---------- spreadsheets ---------- */
 const SHEETS = ['xlsx', 'xls', 'ods', 'csv', 'tsv'];
-async function readBook(file) {
+async function readBook(file, dense = false) {
   await need('xlsx');
   const e = extOf(file.name);
   try {
-    if (e === 'csv' || e === 'tsv') return XLSX.read(await readText(file), { type: 'string', raw: true, FS: e === 'tsv' ? '\t' : undefined });
-    if (e === 'json') { const j = JSON.parse(await readText(file)); const b = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(b, XLSX.utils.json_to_sheet((Array.isArray(j) ? j : [j]).map(flat)), 'Data'); return b; }
-    return XLSX.read(await file.arrayBuffer(), { cellDates: false });
+    if (e === 'csv' || e === 'tsv') return XLSX.read(await readText(file), { type: 'string', raw: true, dense, FS: e === 'tsv' ? '\t' : undefined });
+    if (e === 'json') { const j = JSON.parse(await readText(file)); const b = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(b, XLSX.utils.json_to_sheet((Array.isArray(j) ? j : [j]).map(flat), { dense }), 'Data'); return b; }
+    return XLSX.read(await file.arrayBuffer(), { cellDates: false, dense, cellHTML: false, cellFormula: !dense });
   } catch (x) { throw new Problem(/password/i.test(x.message) ? `${file.name} is password-protected.` : `${file.name} couldn't be read. It may be damaged.`); }
 }
 const flat = (o, at = '', out = {}) => {
@@ -226,28 +230,14 @@ const flat = (o, at = '', out = {}) => {
 const rowsOf = sheet => XLSX.utils.sheet_to_json(sheet, { header: 1, raw: false, defval: '' });
 
 async function convertBook(f, to, step = () => {}) {
+  if (to === 'pdf') return sheetsToPdf(f, step);
   const book = await readBook(f), name = stem(f.name), many = book.SheetNames.length > 1;
   const each = (e, fn) => book.SheetNames.map(s => make(`${name}${many ? `-${s.replace(/[\\/:*?"<>|]/g, '_')}` : ''}.${e}`, fn(book.Sheets[s])));
   if (to === 'csv') return each('csv', s => '\ufeff' + XLSX.utils.sheet_to_csv(s));
   if (to === 'json') return each('json', s => JSON.stringify(XLSX.utils.sheet_to_json(s, { defval: null }), null, 2));
-  if (to !== 'pdf') return [make(`${name}.${to}`, XLSX.write(book, { bookType: to, type: 'array' }))];
-  const content = []; let text = '';
-  for (const [i, s] of book.SheetNames.entries()) {
-    let rows = rowsOf(book.Sheets[s]).filter(r => r.some(c => String(c).trim()));
-    if (!rows.length) continue;
-    if (rows.length > 5000) throw new Problem(`“${s}” has ${rows.length.toLocaleString()} rows. PDF works up to 5,000.`);
-    const wide = Math.max(...rows.map(r => r.length)), font = wide > 14 ? 5 : wide > 9 ? 7 : 9;
-    rows = rows.map(r => Array.from({ length: wide }, (_, c) => ({ text: String(r[c] ?? '').replace(/(\S{24})(?=\S)/g, '$1\u200b'), alignment: /^[-(]?[$€£₹]?[\d,.]+%?\)?$/.test(r[c]) ? 'right' : 'left' })));
-    rows[0].forEach(c => { c.bold = true; c.fillColor = '#eef0f3'; });
-    text += rows.flat().map(c => c.text.replaceAll('\u200b', '')).join('');
-    content.push({ text: s, bold: true, fontSize: 14, margin: [0, 0, 0, 8], pageBreak: content.length ? 'before' : undefined }, { fontSize: font, table: { headerRows: 1, widths: Array(wide).fill(wide > 6 ? '*' : 'auto'), body: rows }, layout: { hLineWidth: () => 0.5, vLineWidth: () => 0.5, hLineColor: () => '#c9ced6', vLineColor: () => '#c9ced6' } });
-    await step(i, book.SheetNames.length);
-  }
-  if (!content.length) throw new Problem('This spreadsheet is empty.');
-  const [blob, note] = await makePdf({ content, pageOrientation: content.some(c => c.table?.widths.length > 6) ? 'landscape' : 'portrait', pageMargins: 32, info: { title: name } }, text);
-  return [make(`${name}.pdf`, blob, note)];
+  return [make(`${name}.${to}`, XLSX.write(book, { bookType: to, type: 'array' }))];
 }
-tool({ id: 'excel-to-pdf', name: 'Excel to PDF', desc: 'Turn a spreadsheet into a clean, printable PDF.', icon: 'file-text', cat: 'docs', words: 'xlsx csv sheet convert', accept: SHEETS, each: true, run: (f, o, step) => convertBook(f, 'pdf', step), about: 'Values and tables are kept. Charts, colours and pictures aren’t.' });
+tool({ id: 'excel-to-pdf', name: 'Excel to PDF', desc: 'Turn a spreadsheet into a clean, printable PDF.', icon: 'file-text', cat: 'docs', words: 'xlsx csv sheet convert', accept: SHEETS, each: true, run: (f, o, step) => convertBook(f, 'pdf', step), about: 'Keeps fonts, colours, borders, merged cells, pictures and common charts. Wide sheets shrink a little or run on to extra pages. Colours that come from rules (conditional formatting) aren’t shown.' });
 tool({ id: 'spreadsheet', name: 'Spreadsheet converter', desc: 'Change between Excel, CSV, OpenDocument and JSON.', icon: 'refresh-cw', cat: 'data', words: 'xlsx xls csv ods json convert', accept: [...SHEETS, 'json'], each: true,
   opts: [{ id: 'to', label: 'Convert to', choices: [['xlsx', 'Excel (.xlsx)'], ['csv', 'CSV'], ['json', 'JSON'], ['ods', 'OpenDocument (.ods)'], ['pdf', 'PDF']] }], run: (f, o, step) => convertBook(f, o.to, step) });
 
