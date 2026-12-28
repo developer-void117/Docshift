@@ -5,16 +5,16 @@
   const DESKTOP = window.DOCSHIFT; // set by the Windows app
   let handoff = null;    // files chosen before a tool was opened
   let leave = null;      // clean-up for the page being left
-  const QUICK = ['pdf-to-word', 'word-to-pdf', 'reduce-image', 'merge-pdf', 'sign-pdf', 'excel-to-pdf', 'convert-image', 'pdf-to-image', 'compress-pdf', 'photo-editor', 'compare-text', 'qr-code'];
+  const QUICK = ['pdf-to-word', 'word-to-pdf', 'reduce-image', 'merge-pdf', 'sign-pdf', 'excel-to-pdf', 'read-scan', 'convert-image', 'compress-pdf', 'protect-pdf', 'photo-editor', 'qr-code'];
   /* The converter on the home page. to: [tool, name, format, what it is, preset option]. also: [tool, name]. */
   const FROM = [
     { name: 'PDF', kind: 'PDF', note: 'Fixed pages, looks the same everywhere', ext: ['pdf'],
-      to: [['pdf-to-word', 'Word', 'DOC', 'A document you can edit'], ['pdf-to-image', 'JPG pictures', 'JPG', 'One picture per page', 'jpg'], ['pdf-to-image', 'PNG pictures', 'PNG', 'Sharpest, larger files', 'png'], ['pdf-to-text', 'Plain text', 'TXT', 'Just the words']],
-      also: [['compress-pdf', 'Smaller'], ['sign-pdf', 'Signed'], ['merge-pdf', 'Merged'], ['split-pdf', 'Split'], ['organise-pdf', 'Reordered']] },
+      to: [['pdf-to-word', 'Word', 'DOC', 'A document you can edit'], ['pdf-to-image', 'JPG pictures', 'JPG', 'One picture per page', 'jpg'], ['pdf-to-image', 'PNG pictures', 'PNG', 'Sharpest, larger files', 'png'], ['pdf-to-excel', 'Excel', 'XLS', 'The tables, in a spreadsheet'], ['pdf-to-text', 'Plain text', 'TXT', 'Just the words']],
+      also: [['compress-pdf', 'Smaller'], ['sign-pdf', 'Signed'], ['merge-pdf', 'Merged'], ['split-pdf', 'Split'], ['protect-pdf', 'Locked'], ['redact-pdf', 'Blacked out']] },
     { name: 'Word', kind: 'DOC', note: 'A .docx document', ext: ['docx'],
       to: [['word-to-pdf', 'PDF', 'PDF', 'Ready to send or print'], ['convert-document', 'Markdown', 'MD', 'Plain text with formatting marks', 'md'], ['convert-document', 'Web page', 'HTML', 'Opens in any browser', 'html'], ['convert-document', 'Plain text', 'TXT', 'Just the words', 'txt']] },
-    { name: 'Picture', kind: 'JPG', note: 'JPG, PNG, WebP, GIF, SVG and more', ext: PICS,
-      to: [['convert-image', 'JPG', 'JPG', 'Small, opens everywhere', 'jpg'], ['convert-image', 'PNG', 'PNG', 'Exact, keeps transparency', 'png'], ['convert-image', 'WebP', 'WEBP', 'Usually the smallest', 'webp'], ['image-to-pdf', 'PDF', 'PDF', 'All pictures in one file']],
+    { name: 'Picture', kind: 'JPG', note: 'JPG, PNG, WebP, iPhone HEIC and more', ext: PICS,
+      to: [['convert-image', 'JPG', 'JPG', 'Small, opens everywhere', 'jpg'], ['convert-image', 'PNG', 'PNG', 'Exact, keeps transparency', 'png'], ['convert-image', 'WebP', 'WEBP', 'Usually the smallest', 'webp'], ['image-to-pdf', 'PDF', 'PDF', 'All pictures in one file'], ['read-scan', 'Text', 'TXT', 'Reads the words in the picture', 'txt']],
       also: [['reduce-image', 'Smaller'], ['resize-image', 'Resized'], ['photo-editor', 'Cropped'], ['clean-image', 'Without location']] },
     { name: 'Spreadsheet', kind: 'XLS', note: 'Excel, CSV or OpenDocument', ext: SHEETS,
       to: [['excel-to-pdf', 'PDF', 'PDF', 'A clean, printable table'], ['spreadsheet', 'Excel', 'XLS', 'An .xlsx workbook', 'xlsx'], ['spreadsheet', 'CSV', 'CSV', 'Opens in any table app', 'csv'], ['spreadsheet', 'JSON', 'JSON', 'Data for code', 'json'], ['spreadsheet', 'OpenDocument', 'ODS', 'For LibreOffice', 'ods']],
@@ -25,18 +25,6 @@
       to: [['convert-document', 'PDF', 'PDF', 'Ready to send or print', 'pdf'], ['convert-document', 'Word', 'DOC', 'A document you can edit', 'docx'], ['convert-document', 'Markdown', 'MD', 'Plain text with formatting marks', 'md'], ['convert-document', 'Plain text', 'TXT', 'Just the words', 'txt']] },
     { name: 'PowerPoint', kind: 'PPT', note: 'A .pptx presentation', ext: ['pptx'], to: [['slides-to-text', 'Plain text', 'TXT', 'The words from every slide']] },
   ];
-  /* The picture on each tool's card: [format], [from, to]. The rest show one sheet with the tool's own icon. */
-  const ART = {
-    'pdf-to-word': ['PDF', 'DOC'], 'pdf-to-image': ['PDF', 'JPG'], 'pdf-to-text': ['PDF', 'TXT'], 'word-to-pdf': ['DOC', 'PDF'], 'markdown-to-word': ['MD', 'DOC'], 'markdown-to-pdf': ['MD', 'PDF'],
-    'slides-to-text': ['PPT', 'TXT'], 'excel-to-pdf': ['XLS', 'PDF'], 'convert-image': ['JPG', 'PNG'], 'image-to-pdf': ['JPG', 'PDF'], 'json-csv': ['JSON', 'CSV'], 'json-yaml': ['JSON', 'YAML'], spreadsheet: ['XLS', 'CSV'],
-    'convert-document': ['DOC', 'HTML'], 'json-format': ['JSON'], 'markdown-preview': ['MD'], favicon: ['ICO'], zip: ['ZIP'], unzip: ['ZIP'], 'qr-code': ['QR'],
-  };
-  const KIND = { pdf: 'PDF', docs: 'DOC', images: 'JPG', data: 'XLS', text: 'TXT', dev: 'CODE', security: 'KEY', utils: 'CALC' };
-  function art(t) {
-    const [a, b] = ART[t.id] || [KIND[t.cat]];
-    return el('span', { class: 'art' }, b ? [sheet(a), icon('arrow-right'), sheet(b)] : sheet(a, t.icon));
-  }
-
   let start = false;     // begin converting as soon as the tool opens
   const open = (t, files, now = false) => { handoff = files || null; start = now; const to = `#/t/${t.id}`; location.hash === to ? route() : location.hash = to; };
 
@@ -80,14 +68,32 @@
   const dropCard = (onfiles, { title, text, ...o }) => el('div', { class: 'drop' }, fan(o.kinds || []), el('div', { class: 'say' }, el('h2', {}, title), el('p', {}, text)), chooser(onfiles, o));
 
   async function fileRows(list, redraw) {
-    return el('ul', { class: 'rows' }, list.map(f => el('li', {}, badge(f.name),
+    return el('ul', { class: 'rows' }, list.map(f => el('li', {}, badge(f.name, f.blob),
       el('div', { class: 'grow' }, el('b', { title: f.name }, f.name),
         el('small', {}, `${size(f.size)} · ${new Date(f.at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}`)),
+      canView(f.name) && iconButton(`View ${f.name}`, 'eye', () => view(f)),
       iconButton(`Use ${f.name} in another tool`, 'arrow-right', () => suggest([new File([f.blob], f.name, { type: f.blob.type })])),
       iconButton(`Download ${f.name}`, 'download', () => download(f.name, f.blob)),
       redraw && iconButton(`Delete ${f.name}`, 'trash-2', async () => { await saved.remove(f.id); redraw(); }))));
   }
-  const badge = name => sheet(extOf(name) || 'file');
+  /* The file's icon, swapped for a small picture of what's inside when there is one. */
+  const seen = new WeakMap();
+  function badge(name, blob, note) {
+    const box = sheet(extOf(name) || 'file'), e = extOf(name);
+    if (!blob || blob.size > 4e7 || !['pdf', 'jpg', 'png', 'webp', 'gif', 'svg', 'avif', 'bmp'].includes(e)) return box;
+    if (!seen.has(blob)) seen.set(blob, small(blob, e).catch(() => null));
+    seen.get(blob).then(r => { if (!r) return; box.replaceWith(el('img', { class: e === 'pdf' ? 'thumb tall' : 'thumb', alt: '', src: r.url })); if (note) note.append(` · ${r.what}`); });
+    return box;
+  }
+  async function small(blob, e) {
+    let c, what;
+    if (e === 'pdf') {
+      await need('pdfjs');
+      const pdf = await pdfjsLib.getDocument({ data: await bytes(blob), isEvalSupported: false, useSystemFonts: true, verbosity: 0 }).promise;
+      try { what = plural(pdf.numPages, 'page'); const p = await pdf.getPage(1), v = p.getViewport({ scale: 1 }); c = await drawPage(p, 130 / Math.max(v.width, v.height)); } finally { pdf.destroy(); }
+    } else { const i = await loadImage(new File([blob], `x.${e}`, { type: MIME[e] || blob.type })), k = Math.min(1, 130 / Math.min(i.width, i.height)); what = `${i.width} × ${i.height}`; c = paint(i, i.width * k, i.height * k); }
+    return { url: c.toDataURL('image/webp', 0.8), what };
+  }
 
   let boardFiles = null; // takes files dropped on the home page
   function studio() {
@@ -142,7 +148,7 @@
         button(files ? `Convert to ${to[1]}` : `Open ${byId(to[0]).name}`, convert, { class: files ? 'solid run' : 'run' }, 'arrow-right'),
       ].filter(Boolean));
       if (files) zone.replaceChildren(el('div', { class: 'held' }, el('h2', {}, plural(files.length, 'file') + ' ready'),
-        el('ul', { class: 'rows' }, files.map((f, i) => el('li', {}, badge(f.name), el('div', { class: 'grow' }, el('b', { title: f.name }, f.name), el('small', {}, size(f.size))),
+        el('ul', { class: 'rows' }, files.map((f, i) => el('li', {}, badge(f.name, f), el('div', { class: 'grow' }, el('b', { title: f.name }, f.name), el('small', {}, size(f.size))),
           iconButton(`Remove ${f.name}`, 'x', () => { files = files.filter((_, n) => n !== i); if (!files.length) files = null; draw(); })))), el('div', {}, button('Add more', () => pickers[1].click(), {}, 'plus'))), pickers[1]);
       else zone.replaceChildren(fan([from.kind, to[2], from.kind === 'JPG' || to[2] === 'JPG' ? 'PDF' : 'JPG']), el('h2', {}, 'Drop your files here'), el('p', {}, 'PDF, Word, Excel, pictures and more'), ...pickers);
       root.dataset.from = from.kind;
@@ -168,7 +174,7 @@
     return () => el('div', { class: 'home' }, el('div', { class: 'hero' }, el('h1', {}, 'Your files, in any format.'), el('p', {}, 'Convert, shrink, sign and edit. Everything stays on your device.')),
       studio(), $('#get-app').hidden ? null : getApp(), browser(),
       list.length ? el('section', { class: 'recent' }, el('div', { class: 'browse-head' }, el('h2', {}, 'Recent files'), el('a', { href: '#/files' }, 'See all')),
-        el('ul', {}, list.map(f => el('li', {}, el('button', { type: 'button', title: `Download ${f.name}`, onclick: () => download(f.name, f.blob) }, badge(f.name), el('span', {}, el('b', {}, f.name), el('small', {}, size(f.size))), icon('download')))))) : null);
+        el('ul', {}, list.map(f => el('li', {}, el('button', { type: 'button', title: `Download ${f.name}`, onclick: () => download(f.name, f.blob) }, badge(f.name, f.blob), el('span', {}, el('b', {}, f.name), el('small', {}, size(f.size))), icon('download')))))) : null);
   }
 
   const pages = {
@@ -186,15 +192,15 @@
     },
     how: () => el('div', { class: 'read' }, head('How it works'),
       el('p', {}, 'Each tool is a small program that runs on your own device. Your file is read from your disk, changed in memory, and saved back to your disk. There is no server behind it, so contracts, IDs and private photos stay with you.'),
-      el('h2', {}, 'What does the work'), el('p', {}, 'PDFs are read with PDF.js and edited with pdf-lib. Images are drawn on the browser’s own canvas. Word files use mammoth and docx, spreadsheets use SheetJS, and locking files uses your browser’s built-in AES-256 encryption. All of it sits in the app’s folder, so it works offline.'),
-      el('h2', {}, 'What is kept'), el('p', {}, 'Files you make, favourites, unfinished text and your last choices are stored on this device only. Passwords and files from the Security tools are never stored. You can turn saving off or delete everything in ', el('a', { href: '#/settings' }, 'Settings'), '.'),
+      el('h2', {}, 'What does the work'), el('p', {}, 'PDFs are read with PDF.js and edited with pdf-lib. Scans are read by Tesseract. Images are drawn on the browser’s own canvas, and libheif opens iPhone photos. Word files use mammoth and docx, spreadsheets use SheetJS, and locking files uses your browser’s built-in AES-256 encryption. All of it sits in the app’s folder, so it works offline.'),
+      el('h2', {}, 'What is kept'), el('p', {}, 'Files you make, favourites, unfinished text and your last choices are stored on this device only. Passwords, and files from the Security, Protect PDF and Unlock PDF tools, are never stored. You can turn saving off or delete everything in ', el('a', { href: '#/settings' }, 'Settings'), '.'),
       el('h2', {}, 'What is counted'), el('p', {}, 'Nothing. There are no visitor counts, cookies or accounts. The tools are also blocked from connecting to the internet, so a mistake in one couldn’t send your file anywhere.' + (DESKTOP ? ' The app goes online only when you press Check for updates, and then it only asks GitHub for the newest version.' : ''))),
     settings() {
       const keep = el('input', { type: 'checkbox', id: 'keep', checked: store.get('keep', true), onchange: () => store.set('keep', keep.checked) });
       const theme = el('select', { id: 'theme', onchange: () => setTheme(theme.value) }, [['auto', 'Match my device'], ['light', 'Light'], ['dark', 'Dark']].map(([v, t]) => el('option', { value: v }, t)));
       theme.value = themeChoice();
       return el('div', {}, head('Settings', DESKTOP ? `Docshift for Windows, version ${DESKTOP.version}` : ''), el('div', { class: 'panel settings' },
-        el('label', {}, el('span', {}, el('b', {}, 'Keep finished files'), el('small', {}, 'Stores what you make on this device. Files from the Security tools are never kept.')), keep),
+        el('label', {}, el('span', {}, el('b', {}, 'Keep finished files'), el('small', {}, 'Stores what you make on this device. Files from the Security tools, Protect PDF and Unlock PDF are never kept.')), keep),
         el('label', {}, el('span', {}, el('b', {}, 'Theme')), theme),
         el('div', {}, el('span', {}, el('b', {}, 'Delete everything saved'), el('small', {}, 'Files, favourites, drafts and choices.')), button('Delete', async () => {
           if (!await ask('Delete all saved files, favourites, drafts and choices?', 'Delete')) return;
@@ -218,16 +224,25 @@
     if (t.id !== store.get('recent', [])[0]) store.set('recent', [t.id, ...store.get('recent', []).filter(x => x !== t.id)].slice(0, 8));
     const top = head(t.name, t.desc, star); top.prepend(art(t));
     return el('div', { class: 'tool' }, el('nav', { class: 'trail', aria: { label: 'You are here' } }, el('a', { href: '#/all' }, 'All tools'), icon('chevron-right'), el('a', { href: `#/c/${t.cat}` }, CATS[t.cat][0])), top, root,
-      t.about && el('p', { class: 'about' }, icon('info'), el('span', {}, t.about)));
+      t.about && !(t.run && !t.fn && !t.view) && el('p', { class: 'about' }, icon('info'), el('span', {}, t.about)));
   }
 
   function fileTool(t, root, first) {
-    let items = [], busy = false, results = [];
+    let items = [], busy = false, results = [], last = [];
     const accept = t.accept?.map(e => '.' + e).concat(t.accept.includes('jpg') ? '.jpeg' : [], t.accept.includes('html') ? '.htm' : []).join(',');
     const list = el('ul', { class: 'rows' }), status = el('p', { class: 'status', role: 'status' }), out = el('div', { class: 'results' });
     const meter = el('progress', { max: 1, value: 0, hidden: true });
     const go = button(t.verb || 'Convert', work, { class: 'solid go' });
-    const fields = optionFields(t.opts || [], () => {}, t.id);
+    const fields = optionFields(t.opts || [], () => peek(), t.id);
+    /* A live preview of what the settings do to the first file. */
+    const peekBox = el('div', { class: 'peek', hidden: true }), memory = {}; let turn = 0, wait;
+    function peek() {
+      clearTimeout(wait); const me = ++turn; if (!t.peek || !items.length) { peekBox.hidden = true; return; }
+      wait = setTimeout(async () => {
+        let node = null; try { node = await t.peek(items, fields.read(), { set: fields.set, memory, current: () => me === turn && root.isConnected }); } catch (e) { if (!(e instanceof Problem)) console.warn(e); }
+        if (me !== turn) return; peekBox.hidden = !node; if (node && peekBox.firstChild !== node) peekBox.replaceChildren(node);
+      }, 160);
+    }
     const add = files => {
       if (busy) return;
       const good = t.accept ? files.filter(f => t.accept.includes(extOf(f.name))) : files;
@@ -237,10 +252,11 @@
     };
     const move = (i, by) => { const [f] = items.splice(i, 1); items.splice(i + by, 0, f); draw(); };
     function draw() {
-      list.replaceChildren(...items.map((f, i) => el('li', {}, badge(f.name), el('div', { class: 'grow' }, el('b', { title: f.name }, f.name), el('small', {}, size(f.size))),
+      list.replaceChildren(...items.map((f, i) => { const note = el('small', {}, size(f.size)); return el('li', {}, badge(f.name, f, note), el('div', { class: 'grow' }, el('b', { title: f.name }, f.name), note),
         t.order && items.length > 1 && [iconButton(`Move ${f.name} up`, 'arrow-up', () => move(i, -1), { disabled: !i }), iconButton(`Move ${f.name} down`, 'arrow-down', () => move(i, 1), { disabled: i === items.length - 1 })],
-        iconButton(`Remove ${f.name}`, 'x', () => { items.splice(i, 1); draw(); }))));
-      side.hidden = !items.length; root.classList.toggle('has', !!items.length);
+        iconButton(`Remove ${f.name}`, 'x', () => { items.splice(i, 1); draw(); })); }));
+      if (items.some((f, i) => f !== last[i]) || items.length !== last.length) { last = [...items]; peek(); }
+      root.classList.toggle('has', !!items.length);
       go.disabled = busy || items.length < (t.min || 1);
       if (!busy) status.textContent = items.length && items.length < (t.min || 1) ? `Add at least ${t.min} files.` : '';
     }
@@ -261,8 +277,8 @@
       status.textContent = message || (results.length ? `${plural(results.length, 'file')} ready.` : '');
       showResults(out, results, failed);
     }
-    const side = el('div', { class: 'side' }, fields.box, go, meter, status);
-    root.append(dropCard(add, { title: t.multi || t.each ? 'Drop files here' : 'Drop a file here', text: t.accept ? t.accept.map(e => e.toUpperCase()).join(', ') : 'Any file', accept, multi: !!(t.multi || t.each), kinds: ((ART[t.id]?.[1] ? [ART[t.id][0]] : t.accept) || ['PDF', 'JPG', 'ZIP']).slice(0, 3) }), el('div', { class: 'split' }, el('div', {}, list, out), side));
+    const side = el('div', { class: 'side' }, t.presets && presetRow(t.presets, v => fields.set(v)), fields.box, go, meter, status, t.about && el('p', { class: 'aside' }, icon('info'), el('span', {}, t.about)));
+    root.append(el('div', { class: 'split' }, el('div', {}, dropCard(add, { title: t.multi || t.each ? 'Drop files here' : 'Drop a file here', text: t.accept ? t.accept.map(e => e.toUpperCase()).join(', ') : 'Any file', accept, multi: !!(t.multi || t.each), kinds: (t.accept || ['pdf', 'jpg', 'zip']).slice(0, 3) }), peekBox, list, out), side));
     root.addFiles = add;
     draw();
     const now = start; start = false;
@@ -274,16 +290,48 @@
       failed.length && el('ul', { class: 'errors' }, failed.map(f => el('li', {}, f))),
       results.length > 0 && el('div', { class: 'panel-head' }, el('h2', {}, 'Ready'), results.length > 1 ? button('Download all', async () => download('docshift-files.zip', await zipOf(results)), {}, 'archive') : null),
       results.length > 0 && el('ul', { class: 'rows' }, results.map(r => {
-        const pic = r.blob.type.startsWith('image/') && r.blob.size < 3e7 ? el('img', { class: 'thumb', alt: '', src: URL.createObjectURL(r.blob), onload: e => URL.revokeObjectURL(e.target.src) }) : badge(r.name);
-        return el('li', {}, pic, el('div', { class: 'grow' }, el('b', { title: r.name }, r.name), el('small', {}, size(r.blob.size) + (r.note ? ` · ${r.note}` : ''))),
+        return el('li', {}, badge(r.name, r.blob), el('div', { class: 'grow' }, el('b', { title: r.name }, r.name), el('small', {}, size(r.blob.size) + (r.note ? ` · ${r.note}` : ''))),
+          canView(r.name) && button('View', () => view(r), {}, 'eye'),
+          r.before && r.before.size !== r.blob.size && button('Compare', () => compare(r), {}, 'search'),
           iconButton(`Use ${r.name} in another tool`, 'arrow-right', () => suggest([new File([r.blob], r.name, { type: r.blob.type })])),
           button('Download', () => download(r.name, r.blob), { class: 'solid' }, 'download'));
       }))].filter(Boolean));
   };
 
+  /* A look inside a finished file, without downloading it. */
+  const canView = name => ['pdf', 'jpg', 'png', 'webp', 'gif', 'svg', 'ico', 'txt', 'md', 'json', 'yaml', 'html', 'csv', 'xlsx', 'ods', 'docx'].includes(extOf(name));
+  async function view(r) {
+    const e = extOf(r.name), box = el('div', { class: 'viewer', tabIndex: 0 }, el('p', { class: 'status' }, 'Opening…')); let on = true;
+    const d = el('dialog', { class: 'big', onclose: () => { on = false; d.remove(); }, onclick: x => { if (x.target === d) d.close(); }, aria: { label: r.name } },
+      el('div', { class: 'panel-head' }, el('div', { class: 'grow' }, el('h2', {}, r.name), el('p', {}, size(r.blob.size))), button('Download', () => download(r.name, r.blob), { class: 'solid' }, 'download'), iconButton('Close', 'x', () => d.close())), box);
+    document.body.append(d); d.showModal();
+    try {
+      const f = new File([r.blob], r.name, { type: r.blob.type });
+      if (e === 'pdf') {
+        const pdf = await readPdf(f), most = Math.min(40, pdf.numPages); box.replaceChildren();
+        for (let n = 1; n <= most && on; n++) { const p = await pdf.getPage(n); box.append(await drawPage(p, 1000 / p.getViewport({ scale: 1 }).width)); p.cleanup(); }
+        if (most < pdf.numPages) box.append(el('p', { class: 'status' }, `Showing the first ${most} of ${pdf.numPages} pages.`)); pdf.destroy();
+      } else if (['csv', 'xlsx', 'ods'].includes(e)) { const b = await readBook(f); box.replaceChildren(...b.SheetNames.slice(0, 10).flatMap(s => [b.SheetNames.length > 1 && el('h2', {}, s), plainTable(rowsOf(b.Sheets[s]))].filter(Boolean))); }
+      else if (e === 'docx') { await need('preview'); const holder = el('div', { class: 'word' }); await docx_preview().renderAsync(r.blob, holder, holder, { inWrapper: false, ignoreHeight: true, ignoreWidth: true, breakPages: false }); box.replaceChildren(holder); }
+      else if (e === 'html') { await need('purify'); const h = el('div', { class: 'prose' }); h.innerHTML = clean(await r.blob.text()); box.replaceChildren(h); }
+      else if (['txt', 'md', 'json', 'yaml'].includes(e)) { const t = await readText(f); box.replaceChildren(el('pre', {}, t.length > 300000 ? t.slice(0, 300000) + '\n…' : t || 'This file is empty.')); }
+      else box.replaceChildren(el('img', { alt: r.name, src: URL.createObjectURL(r.blob) }));
+    } catch (x) { box.replaceChildren(el('ul', { class: 'errors' }, el('li', {}, explain(x)))); }
+  }
+
+  /* Before and after, with a line to drag between them. */
+  async function compare(r) {
+    const view = await beforeAfter(r.before, r.blob);
+    const slide = $('input', view);
+    const d = el('dialog', { class: 'big', onclose: () => d.remove(), onclick: e => { if (e.target === d) d.close(); }, aria: { label: 'Before and after' } },
+      el('div', { class: 'panel-head' }, el('h2', {}, 'Before and after'), iconButton('Close', 'x', () => d.close())), view,
+      el('div', { class: 'ends' }, el('span', {}, `Original, ${size(r.before.size)}`), el('span', {}, `New, ${size(r.blob.size)}`)));
+    document.body.append(d); d.showModal(); slide.focus();
+  }
+
   function textTool(t, root, first) {
     const draft = !t.private && store.get('draft.' + t.id);
-    const area = (id, label, value) => el('textarea', { id, spellcheck: false, value, placeholder: label });
+    const area = (id, label, value) => t.line ? el('input', { id, type: 'text', class: 'line-in', spellcheck: false, autocomplete: 'off', value, placeholder: label, aria: { label } }) : el('textarea', { id, spellcheck: false, value, placeholder: label });
     const a = area('in', t.hint || 'Type or paste here', draft?.[0] ?? t.sample ?? ''), b = t.two && area('in2', t.hint2 || 'Second text', draft?.[1] ?? t.sample2 ?? '');
     const out = el('div', { class: 'out', tabIndex: 0, role: 'region', aria: { label: 'Result' } }), info = el('p', { class: 'status', role: 'status' });
     let text = '', turn = 0;
@@ -307,12 +355,22 @@
     const load = async files => { a.value = await readText(files[0]); go(); };
     const pick = el('input', { type: 'file', hidden: true, onchange: () => pick.files[0] && load([...pick.files]) });
     root.addFiles = load;
-    root.append(...[t.opts?.length && fields.box,
+    const extra = [
+      t.example && button('Example', () => { a.value = typeof t.example === 'function' ? t.example() : t.example; go(); }, {}, 'wand-sparkles'),
+      t.flip && button('Swap', () => { if (!text) return; a.value = text; const o = fields.read(); fields.set({ to: o.to === t.flip[0] ? t.flip[1] : t.flip[0] }); }, { title: 'Use the result as the new text, the other way round' }, 'arrow-left-right')];
+    const setup = t.opts?.length || t.presets ? el('div', { class: 'setup' }, t.presets && presetRow(t.presets, v => { if ('text' in v) a.value = typeof v.text === 'function' ? v.text() : v.text; fields.set(v); }), t.opts?.length && fields.box) : null;
+    if (t.line) {
+      root.append(...[el('div', { class: 'line-row' }, a, ...extra.filter(Boolean)), setup, info, el('div', { class: 'free' }, out), t.help?.()].filter(Boolean));
+      if (first) load(first); else go();
+      return;
+    }
+    root.append(...[setup,
       el('div', { class: `panes${t.two ? ' two' : ''}` },
-        el('div', { class: 'pane' }, el('div', { class: 'bar' }, el('label', { htmlFor: 'in' }, t.two ? 'Original' : 'Your text'), button('Open file', () => pick.click(), {}, 'upload'), pick, button('Clear', () => { a.value = ''; if (b) b.value = ''; go(); a.focus(); })), a),
+        el('div', { class: 'pane' }, el('div', { class: 'bar' }, el('label', { htmlFor: 'in' }, t.two ? 'Original' : 'Your text'), ...extra.filter(Boolean), button('Open file', () => pick.click(), {}, 'upload'), pick, button('Clear', () => { a.value = ''; if (b) b.value = ''; go(); a.focus(); })), a),
         b && el('div', { class: 'pane' }, el('div', { class: 'bar' }, el('label', { htmlFor: 'in2' }, t.label2 || 'Changed')), b),
         el('div', { class: 'pane result' }, el('div', { class: 'bar' }, el('span', {}, 'Result'), !t.noCopy && button('Copy', () => copy(text), {}, 'copy'),
-          !t.noCopy && button('Download', () => { const n = `${t.id}.${t.ext?.(fields.read()) || 'txt'}`; download(n, make(n, text).blob); }, {}, 'download')), out)), info].filter(Boolean));
+          !t.noCopy && iconButton('Use the result in another tool', 'arrow-right', () => { if (text) { const n = `${t.id}.${t.ext?.(fields.read()) || 'txt'}`; suggest([new File([text], n)]); } }),
+          !t.noCopy && button('Download', () => { const n = `${t.id}.${t.ext?.(fields.read()) || 'txt'}`; download(n, make(n, text).blob); }, {}, 'download')), out)), info, t.help?.()].filter(Boolean));
     if (first) load(first); else go();
   }
 

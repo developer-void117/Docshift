@@ -1,11 +1,11 @@
 'use strict';
 /* PDF tools. pdf-lib edits files; PDF.js reads and draws them. */
 
-async function openPdf(file) {          // for editing
+async function openPdf(file, password) { // for editing
   await need('pdflib');
-  try { return await PDFLib.PDFDocument.load(await bytes(file)); }
+  try { return await PDFLib.PDFDocument.load(await bytes(file), password ? { password } : {}); }
   catch (e) {
-    if (/encrypt/i.test(e.message)) throw new Problem(`${file.name} is password-protected, so it can't be edited here.`);
+    if (/encrypt|password/i.test(e.message)) throw new Problem(password ? 'That password is wrong.' : `${file.name} is locked with a password. Open it with Unlock PDF first.`);
     throw new Problem(`${file.name} is damaged or isn't really a PDF.`);
   }
 }
@@ -59,6 +59,7 @@ const isMarker = s => /^([•▪➢✓❖◻□◦○●■‣·–-]|\(?(\d{1,3
 async function pageLines(page) {
   const view = page.getViewport({ scale: 1 });
   const { items } = await page.getTextContent();
+  const ink = await inkOf(page), links = (await page.getAnnotations().catch(() => [])).filter(a => a.url && /^(https?|mailto):/i.test(a.url));
   const names = {};
   const bits = [];
   for (const it of items) {
@@ -69,8 +70,57 @@ async function pageLines(page) {
       names[it.fontName] = n.replace(/^[A-Z]{6}\+/, '');
     }
     const n = names[it.fontName];
-    bits.push({ text: realBullets(it.str), x: t[4], y: t[5], w: it.width, size: Math.hypot(t[2], t[3]) || 10, bold: /bold|black|heavy|semibold|demi/i.test(n), italic: /ital|obli/i.test(n), font: n });
+    bits.push({ text: realBullets(it.str), x: t[4], y: t[5], w: it.width, size: Math.hypot(t[2], t[3]) || 10, bold: /bold|black|heavy|semibold|demi/i.test(n), italic: /ital|obli/i.test(n), font: n, colour: ink(it.transform[4], it.transform[5]), link: links.find(a => within(a.rect, it.transform[4] + it.width / 2, it.transform[5] + 2))?.url });
   }
+  return groupLines(bits, view);
+}
+const within = ([a, b, c, d], x, y) => x >= Math.min(a, c) && x <= Math.max(a, c) && y >= Math.min(b, d) - 1 && y <= Math.max(b, d) + 1;
+
+/* Follows the page's drawing steps to learn the colour of the text at each spot. */
+async function inkOf(page) {
+  const { OPS, Util } = pdfjsLib, spots = [];
+  let ops; try { ops = await page.getOperatorList(); } catch { return () => undefined; }
+  const start = () => ({ m: [1, 0, 0, 1, 0, 0], colour: [0, 0, 0], size: 1, way: 1, gap: 0, space: 0, squeeze: 1, lead: 0, rise: 0 });
+  let s = start(), t = [1, 0, 0, 1, 0, 0], row = t; const stack = [];
+  const down = (x, y) => { row = Util.transform(row, [1, 0, 0, 1, x, y]); t = row; };
+  for (let i = 0; i < ops.fnArray.length; i++) {
+    const a = ops.argsArray[i];
+    switch (ops.fnArray[i]) {
+      case OPS.save: stack.push({ ...s }); break;
+      case OPS.restore: case OPS.paintFormXObjectEnd: s = stack.pop() || start(); break;
+      case OPS.transform: s.m = Util.transform(s.m, a); break;
+      case OPS.paintFormXObjectBegin: stack.push({ ...s }); if (a[0]) s.m = Util.transform(s.m, a[0]); break;
+      case OPS.setFillRGBColor: s.colour = [a[0], a[1], a[2]]; break;
+      case OPS.setFillColorN: s.colour = null; break;
+      case OPS.beginText: t = row = [1, 0, 0, 1, 0, 0]; break;
+      case OPS.setTextMatrix: t = row = [...(a.length === 1 ? a[0] : a)]; break;
+      case OPS.moveText: down(a[0], a[1]); break;
+      case OPS.setLeadingMoveText: s.lead = -a[1]; down(a[0], a[1]); break;
+      case OPS.nextLine: down(0, -s.lead); break;
+      case OPS.setLeading: s.lead = a[0]; break;
+      case OPS.setFont: s.size = Math.abs(a[1]); s.way = a[1] < 0 ? -1 : 1; break;
+      case OPS.setCharSpacing: s.gap = a[0]; break;
+      case OPS.setWordSpacing: s.space = a[0]; break;
+      case OPS.setHScale: s.squeeze = a[0] / 100; break;
+      case OPS.setTextRise: s.rise = a[0]; break;
+      case OPS.showText: {
+        const m = Util.transform(s.m, t); let wide = 0;
+        for (const g of a[0]) wide += typeof g === 'number' ? -g * s.size / 1000 : g ? (g.width || 0) * s.size / 1000 + s.gap + (g.isSpace ? s.space : 0) : 0;
+        spots.push({ x: m[4], y: m[5], colour: s.colour }); t = Util.transform(t, [1, 0, 0, 1, wide * s.squeeze * s.way, 0]); break;
+      }
+    }
+  }
+  return (x, y) => {
+    let best = null, far = Infinity;
+    for (const p of spots) { if (Math.abs(p.y - y) > 2.5 || p.x > x + 1.5) continue; const d = x - p.x; if (d <= far) { far = d; best = p; } }
+    const c = best?.colour; if (!c) return undefined;
+    const light = 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2];
+    // Near-white text sat on a dark box that Word won't have, and near-black is just black.
+    return light > 205 || Math.max(...c) < 40 ? undefined : c.map(v => Math.round(v).toString(16).padStart(2, '0')).join('');
+  };
+}
+
+function groupLines(bits, view) {
   bits.sort((a, b) => a.y - b.y || a.x - b.x);
   const lines = [];
   for (const b of bits) {
@@ -85,7 +135,7 @@ async function pageLines(page) {
       if (s && (gap < l.size * 1.7 || isMarker(s.runs.map(r => r.text).join('')))) {
         const last = s.runs.at(-1);
         const space = gap > l.size * 0.14 && !/\s$/.test(last.text) && !/^\s/.test(b.text) ? ' ' : '';
-        if (last.bold === b.bold && last.italic === b.italic && Math.abs(last.size - b.size) < 0.5) last.text += space + b.text;
+        if (last.bold === b.bold && last.italic === b.italic && last.colour === b.colour && last.link === b.link && Math.abs(last.size - b.size) < 0.5) last.text += space + b.text;
         else s.runs.push({ ...b, text: space + b.text });
         s.x1 = Math.max(s.x1, b.x + b.w);
       } else l.segs.push({ x0: b.x, x1: b.x + b.w, runs: [{ ...b }] });
@@ -225,7 +275,7 @@ function wordFont(n) {
 async function pdfToWord(file, o, step) {
   await need('docx');
   const D = docx, pdf = await readPdf(file, o.password), sections = [];
-  let words = 0;
+  let words = 0, scans = 0;
   const T = v => Math.max(0, Math.round(v * 20)); // points to Word's twentieths
   for (let n = 1; n <= pdf.numPages; n++) {
     const page = await pdf.getPage(n), v = page.getViewport({ scale: 1 });
@@ -236,7 +286,12 @@ async function pdfToWord(file, o, step) {
         floating: { horizontalPosition: { offset: 0 }, verticalPosition: { offset: 0 } } })] })] });
       page.cleanup(); await step(n, pdf.numPages); continue;
     }
-    const pics = await pagePictures(page), info = await pageLines(page), all = info.lines.flatMap(l => l.segs);
+    let pics = await pagePictures(page), info = await pageLines(page);
+    if (!info.lines.length && pics.length && o.ocr) {
+      const read = await scanLines(page, p => step(n - 1 + p, pdf.numPages));
+      if (read.lines.length) { info = read; pics = []; scans++; }
+    }
+    const all = info.lines.flatMap(l => l.segs);
     words += all.length;
     const weight = {}; for (const r of all.flatMap(s => s.runs)) { const k = Math.round(r.size * 2) / 2; weight[k] = (weight[k] || 0) + r.text.length; }
     const body = +(Object.entries(weight).sort((a, b) => b[1] - a[1])[0]?.[0] || 11);
@@ -244,7 +299,8 @@ async function pdfToWord(file, o, step) {
     for (const p of pics.sort((a, b) => a.y - b.y)) { const i = blocks.findIndex(b => b.y > p.y); i < 0 ? blocks.push(p) : blocks.splice(i, 0, p); }
     const left = Math.min(90, Math.max(18, Math.min(...all.map(s => s.x0), ...pics.map(p => p.x), 72))), top = Math.min(90, Math.max(18, Math.min(info.lines[0] ? info.lines[0].y - info.lines[0].size : 72, pics[0]?.y ?? 72)));
     const room = v.width - left * 2;
-    const run = r => new D.TextRun({ text: r.text.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g, ''), bold: r.bold, italics: r.italic, size: Math.max(2, Math.round(r.size * 2)), font: wordFont(r.font) });
+    const run = r => new D.TextRun({ text: r.text.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g, ''), bold: r.bold, italics: r.italic, size: Math.max(2, Math.round(r.size * 2)), font: wordFont(r.font), color: r.colour, underline: r.link ? {} : undefined });
+    const spans = runs => runs.map(r => r.link ? new D.ExternalHyperlink({ link: r.link, children: [run(r)] }) : run(r));
     const children = [];
     for (const b of blocks) {
       if (b.type === 'image') {
@@ -252,12 +308,12 @@ async function pdfToWord(file, o, step) {
         children.push(new D.Paragraph({ children: [new D.ImageRun({ type: b.kind, data: await bytes(b.blob), transformation: { width: b.w * k / 0.75, height: b.h * k / 0.75 } })] }));
       } else if (b.type === 'table') {
         const total = b.widths.reduce((x, y) => x + y), k = Math.min(1, room / total), w = b.widths.map(x => T(x * k));
-        children.push(new D.Table({ columnWidths: w, width: { size: w.reduce((x, y) => x + y), type: D.WidthType.DXA }, rows: b.rows.map(r => new D.TableRow({ children: r.map((c, i) => new D.TableCell({ width: { size: w[i], type: D.WidthType.DXA }, children: [new D.Paragraph({ children: c.map(run) })] })) })) }));
+        children.push(new D.Table({ columnWidths: w, width: { size: w.reduce((x, y) => x + y), type: D.WidthType.DXA }, rows: b.rows.map(r => new D.TableRow({ children: r.map((c, i) => new D.TableCell({ width: { size: w[i], type: D.WidthType.DXA }, children: [new D.Paragraph({ children: spans(c) })] })) })) }));
         children.push(new D.Paragraph({ spacing: { before: 0, after: 0, line: 120, lineRule: 'exact' }, children: [] }));
       } else {
         const big = b.size / body, short = b.lines <= 2 && !b.bullet;
         children.push(new D.Paragraph({
-          children: b.runs.map(run), spacing: { before: T(Math.min(b.space, 40)), after: 0 },
+          children: spans(b.runs), spacing: { before: T(Math.min(b.space, 40)), after: 0 },
           heading: short && big > 1.6 ? 'Heading1' : short && big > 1.12 ? 'Heading2' : undefined,
           alignment: b.centred && b.lines <= 3 ? 'center' : 'left',
           bullet: b.bullet ? { level: Math.min(3, Math.floor(Math.max(0, b.indent - 20) / 30)) } : undefined,
@@ -272,15 +328,15 @@ async function pdfToWord(file, o, step) {
   pdf.destroy();
   const black = { run: { color: '000000' } };
   const doc = new D.Document({ sections, styles: { default: { heading1: black, heading2: black } } });
-  return [make(`${stem(file.name)}.docx`, await D.Packer.toBlob(doc), o.mode !== 'picture' && !words ? 'This is a scan, so its pages came through as pictures' : '')];
+  return [make(`${stem(file.name)}.docx`, await D.Packer.toBlob(doc), o.mode === 'picture' ? '' : scans ? `Read from ${scans === 1 ? 'a scanned page' : `${scans} scanned pages`}, so check it for mistakes` : !words ? 'This is a scan, so its pages came through as pictures' : '')];
 }
 
 /* ---------- the tools ---------- */
 const pdfTool = t => tool({ cat: 'pdf', accept: ['pdf'], ...t });
 
 pdfTool({ id: 'pdf-to-word', name: 'PDF to Word', desc: 'Turn a PDF into a Word file you can edit.', icon: 'file-type', words: 'docx convert', each: true,
-  opts: [{ id: 'mode', label: 'Make it', choices: [['text', 'Editable text'], ['picture', 'Look exactly the same (not editable)']] }, PASSWORD], run: pdfToWord,
-  about: 'PDFs don’t store paragraphs or tables, so these are worked out from the layout. Text colours aren’t carried over, and complex designs will need touching up.' });
+  opts: [{ id: 'mode', label: 'Make it', choices: [['text', 'Editable text'], ['picture', 'Look exactly the same (not editable)']] }, { id: 'ocr', label: 'Read scanned pages (English)', type: 'check', value: true, show: o => o.mode === 'text' }, PASSWORD], run: pdfToWord,
+  about: 'PDFs don’t store paragraphs or tables, so these are worked out from the layout. Text colours, links and pictures are kept. Complex designs will need touching up.' });
 
 pdfTool({ id: 'pdf-to-image', name: 'PDF to images', desc: 'Save each page as a JPG or PNG.', icon: 'images', words: 'jpg png convert', each: true,
   opts: [{ id: 'type', label: 'Format', choices: [['jpg', 'JPG'], ['png', 'PNG'], ['webp', 'WebP']] }, { id: 'dpi', label: 'Sharpness', value: '150', choices: [['96', 'Screen (96 dpi)'], ['150', 'Good (150 dpi)'], ['300', 'Print (300 dpi)']] }, PAGES, PASSWORD],
@@ -304,17 +360,19 @@ pdfTool({ id: 'pdf-to-text', name: 'PDF to text', desc: 'Pull all the text out o
       await step(n, pdf.numPages);
     }
     pdf.destroy();
-    if (!pages.join('').trim()) throw new Problem('This PDF is a scan with no text in it.');
+    if (!pages.join('').trim()) throw new Problem('This PDF is a scan with no text in it. Try Read a scan.');
     return [make(`${stem(f.name)}.txt`, pages.join('\n\n') + '\n')];
   } });
 
 pdfTool({ id: 'merge-pdf', name: 'Merge PDFs', desc: 'Join several PDFs into one, in your order.', icon: 'merge', words: 'combine join', multi: true, order: true, min: 2, verb: 'Merge',
+  opts: [{ id: 'even', label: 'Start each file on a new sheet, for two-sided printing', type: 'check' }], about: 'Put the files in order with the arrows. Password-locked files need Unlock PDF first.',
   async run(files, o, step) {
     await need('pdflib');
     const all = await PDFLib.PDFDocument.create();
     for (const [i, f] of files.entries()) {
       const d = await openPdf(f);
       for (const p of await all.copyPages(d, d.getPageIndices())) all.addPage(p);
+      if (o.even && i < files.length - 1 && all.getPageCount() % 2) { const s = all.getPage(all.getPageCount() - 1).getSize(); all.addPage([s.width, s.height]); }
       await step(i + 1, files.length);
     }
     return [await savePdf(all, 'merged.pdf', plural(all.getPageCount(), 'page'))];
@@ -393,7 +451,7 @@ pdfTool({ id: 'number-pdf', name: 'Page numbers', desc: 'Add page numbers to a P
   opts: [{ id: 'style', label: 'Style', choices: [['n', '1'], ['of', '1 of 10'], ['page', 'Page 1']] }, { id: 'where', label: 'Position', choices: [['bc', 'Bottom centre'], ['br', 'Bottom right'], ['bl', 'Bottom left'], ['tc', 'Top centre'], ['tr', 'Top right']] },
     { id: 'start', label: 'First number', type: 'number', value: 1, min: 0, max: 99999 }, { id: 'skip', label: 'Skip the first page', type: 'check' }],
   async run(f, o, step) {
-    const d = await openPdf(f), pages = d.getPages().slice(o.skip ? 1 : 0), last = o.start + pages.length - 1;
+    const d = await openPdf(f), pages = d.getPages().slice(o.skip ? 1 : 0), last = o.last ?? o.start + pages.length - 1;
     for (const [i, p] of pages.entries()) {
       const n = o.start + i, pic = await textPicture(d, { n: `${n}`, of: `${n} of ${last}`, page: `Page ${n}` }[o.style], 44, '#333', '500 {}px Geist, sans-serif');
       const [W, H] = seenSize(p), h = 15, w = pic.w * h / pic.h;
@@ -414,8 +472,8 @@ pdfTool({ id: 'pdf-details', name: 'PDF details', desc: 'Change or remove a PDF�
   } });
 
 /* Draws small pages for the two visual tools. */
-async function thumbs(file, width, each) {
-  const pdf = await readPdf(file);
+async function thumbs(file, width, each, password) {
+  const pdf = await readPdf(file, password);
   for (let n = 1; n <= pdf.numPages; n++) {
     const page = await pdf.getPage(n), c = await drawPage(page, width / page.getViewport({ scale: 1 }).width);
     if (each(c, n - 1) === false) break;

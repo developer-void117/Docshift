@@ -1,6 +1,6 @@
 # Docshift
 
-58 tools for PDFs, documents, images, data, text and files. Everything runs in the browser and nothing is uploaded.
+64 tools for PDFs, documents, images, data, text and files. Everything runs in the browser and nothing is uploaded.
 
 **[Open the website](https://developer-void117.github.io/Docshift/)** or **[download the Windows app](https://github.com/developer-void117/Docshift/releases/latest/download/Docshift.exe)**
 
@@ -16,7 +16,8 @@ To put it online, upload this folder to any static host such as GitHub Pages, Ne
 - `js/theme.js`: picks light or dark before the page is drawn.
 - `js/core.js`: shared helpers, saved data and the tool list.
 - `js/app.js`: menu, home page, search and the shared tool layouts.
-- `js/pdf.js`, `docs.js`, `images.js`, `text.js`: the tools.
+- `js/art.js`: the drawings for tools and files. Give a new tool a scene there.
+- `js/pdf.js`, `docs.js`, `images.js`, `scan.js`, `text.js`: the tools.
 - `vendor/`: the open-source libraries, with their licences.
 
 ## Add a tool
@@ -31,12 +32,12 @@ Call `tool({...})` in any of the tool files. It appears in its tab, search and c
 
 ## What is stored
 
-Finished files (the last 60, up to 400 MB), favourites, unfinished text and choices are kept in the browser. Passwords and files from the Security tools are not. Clearing browser data removes everything.
+Finished files (the last 60, up to 400 MB), favourites, unfinished text and choices are kept in the browser. Passwords and files from the Security tools, Protect PDF and Unlock PDF are not. Clearing browser data removes everything.
 
 ## Limits
 
-- PDF to Word is worked out from the layout. Text colours are lost and complex designs need touching up.
-- Scanned PDFs become pictures; there is no text recognition.
+- PDF to Word is worked out from the layout, so complex designs need touching up.
+- Text recognition reads printed English and similar Latin letters.
 - Older `.doc` and `.ppt` files, and PowerPoint to PDF, aren't supported in the browser.
 
 

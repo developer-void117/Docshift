@@ -1,7 +1,7 @@
 'use strict';
 /* Image tools, drawn with the browser's own canvas. */
 
-const PICS = ['jpg', 'png', 'webp', 'gif', 'bmp', 'avif', 'svg'];
+const PICS = ['jpg', 'png', 'webp', 'gif', 'bmp', 'avif', 'svg', 'heic'];
 const canvasBlob = (c, type, q) => new Promise((ok, bad) => c.toBlob(b => {
   if (!b) bad(new Problem('This image is too large for the browser to save.'));
   else if (type !== 'png' && b.type === 'image/png') bad(new Problem(`This browser can't save ${type.toUpperCase()} files.`));
@@ -10,12 +10,24 @@ const canvasBlob = (c, type, q) => new Promise((ok, bad) => c.toBlob(b => {
 
 /* Loading through <img> turns phone photos the right way up. */
 async function loadImage(src) {
+  if (src.name && extOf(src.name) === 'heic') return loadHeic(src);
   const url = typeof src === 'string' ? src : URL.createObjectURL(src.type ? src : new Blob([src], { type: MIME[extOf(src.name)] }));
   const i = new Image();
   try { i.src = url; await i.decode(); } catch { throw new Problem(`${src.name || 'This image'} is damaged or a type this browser can't open.`); }
   finally { if (url !== src) setTimeout(() => URL.revokeObjectURL(url), 30000); }
   if (!i.naturalWidth) { i.width = i.height = 1024; }
   return i;
+}
+/* iPhone photos, which most browsers can't open. */
+let heif;
+async function loadHeic(f) {
+  await need('heif');
+  try {
+    heif ||= await libheif();
+    const [i] = new heif.HeifDecoder().decode(await bytes(f)), w = i.get_width(), h = i.get_height(), c = el('canvas', { width: w, height: h }), g = c.getContext('2d'), d = g.createImageData(w, h);
+    await new Promise((ok, bad) => i.display(d, r => r ? ok() : bad(new Error('display'))));
+    g.putImageData(d, 0, 0); return c;
+  } catch (e) { console.warn(e); throw new Problem(`${f.name} is damaged or a kind of iPhone photo this app can't open.`); }
 }
 function paint(img, w = img.width, h = img.height, back) {
   const c = el('canvas', { width: Math.max(1, Math.round(w)), height: Math.max(1, Math.round(h)) }), g = c.getContext('2d');
@@ -27,7 +39,7 @@ async function moves(f) { // animated?
   const s = new TextDecoder('latin1').decode(await f.slice(0, 200000).arrayBuffer()), e = extOf(f.name);
   return e === 'webp' ? s.slice(0, 64).includes('ANIM') : e === 'png' ? s.slice(0, 400).includes('acTL') : e === 'gif' ? (s.match(/\x21\xf9\x04/g) || []).length > 1 : false;
 }
-const saveAs = f => ['jpg', 'png', 'webp'].includes(extOf(f.name)) ? extOf(f.name) : 'png';
+const saveAs = f => ['jpg', 'png', 'webp'].includes(extOf(f.name)) ? extOf(f.name) : extOf(f.name) === 'heic' ? 'jpg' : 'png';
 const SAVE = { id: 'type', label: 'Save as', choices: [['same', 'Same as original'], ['jpg', 'JPG'], ['png', 'PNG'], ['webp', 'WebP']] };
 const typeOf = (f, o) => o.type === 'same' ? saveAs(f) : o.type;
 const STILL = 'Only the first frame of the animation was kept';
@@ -65,14 +77,14 @@ async function reduce(f, o) {
   }
   if (same && b.size >= f.size) { b = f; note = 'Already this small, so it was left as it is'; }
   const less = Math.round((1 - b.size / f.size) * 100);
-  return [make(`${stem(f.name)}-small.${type}`, new Blob([b], { type: MIME[type] }), [less > 0 ? `${less}% smaller than ${size(f.size)}` : '', note].filter(Boolean).join(' · '))];
+  return [{ before: f, ...make(`${stem(f.name)}-small.${type}`, new Blob([b], { type: MIME[type] }), [less > 0 ? `${less}% smaller than ${size(f.size)}` : '', note].filter(Boolean).join(' · ')) }];
 }
 
 const picTool = t => tool({ cat: 'images', accept: PICS, each: true, ...t });
-picTool({ id: 'reduce-image', name: 'Reduce image size', desc: 'Make photos smaller, or fit them under a KB limit.', icon: 'minimize-2', words: 'compress kb smaller', accept: ['jpg', 'png', 'webp'], verb: 'Reduce', run: reduce,
+picTool({ id: 'reduce-image', name: 'Reduce image size', desc: 'Make photos smaller, or fit them under a KB limit.', icon: 'minimize-2', words: 'compress kb smaller', accept: ['jpg', 'png', 'webp', 'heic'], verb: 'Reduce', run: reduce,
   opts: [{ id: 'level', label: 'Quality', value: 'mid', choices: [['high', 'Best quality'], ['mid', 'Balanced'], ['low', 'Smallest file'], ['limit', 'Under a size limit']] }, { id: 'kb', label: 'Limit in KB', type: 'number', value: 200, min: 5, max: 50000, show: o => o.level === 'limit' },
     { id: 'side', label: 'Longest side', choices: [['0', 'Keep original'], ['3840', '3840 px (4K)'], ['1920', '1920 px (Full HD)'], ['1280', '1280 px'], ['800', '800 px']] }, SAVE] });
-picTool({ id: 'convert-image', name: 'Convert images', desc: 'Change between JPG, PNG, WebP, GIF, SVG and more.', icon: 'refresh-cw', words: 'format svg avif bmp gif',
+picTool({ id: 'convert-image', name: 'Convert images', desc: 'Change between JPG, PNG, WebP, iPhone HEIC and more.', icon: 'refresh-cw', words: 'format svg avif bmp gif heic iphone',
   opts: [{ id: 'type', label: 'Convert to', choices: [['jpg', 'JPG'], ['png', 'PNG'], ['webp', 'WebP']] }, { id: 'q', label: 'Quality', type: 'range', min: 30, max: 100, value: 90, unit: '%', show: o => o.type !== 'png' }],
   async run(f, o) { const still = await moves(f), i = await loadImage(f); return [make(`${stem(f.name)}.${o.type}`, await canvasBlob(paint(i, i.width, i.height, o.type === 'jpg' ? '#fff' : null), o.type, o.q / 100), still ? STILL : '')]; } });
 picTool({ id: 'image-to-pdf', name: 'Images to PDF', desc: 'Put photos or scans into one PDF.', icon: 'file-text', words: 'jpg png scan', each: false, multi: true, order: true, verb: 'Make PDF',
@@ -82,7 +94,7 @@ picTool({ id: 'image-to-pdf', name: 'Images to PDF', desc: 'Put photos or scans 
     const d = await PDFLib.PDFDocument.create();
     for (const [n, f] of files.entries()) {
       const img = await loadImage(f), c = paint(img, img.width, img.height, extOf(f.name) === 'png' ? null : '#fff');
-      const pic = extOf(f.name) === 'jpg' ? await d.embedJpg(await bytes(await canvasBlob(c, 'jpg', 0.92))) : await d.embedPng(await bytes(await canvasBlob(c, 'png')));
+      const pic = ['jpg', 'heic'].includes(extOf(f.name)) ? await d.embedJpg(await bytes(await canvasBlob(c, 'jpg', 0.92))) : await d.embedPng(await bytes(await canvasBlob(c, 'png')));
       let [W, H] = o.page === 'a4' ? [595.28, 841.89] : o.page === 'letter' ? [612, 792] : [c.width * 0.75, c.height * 0.75], m = o.page === 'fit' ? 0 : +o.gap;
       if (o.page !== 'fit' && c.width > c.height) [W, H] = [H, W];
       const k = Math.min((W - 2 * m) / c.width, (H - 2 * m) / c.height), w = c.width * k, h = c.height * k;
@@ -105,6 +117,26 @@ picTool({ id: 'resize-image', name: 'Resize images', desc: 'Change the width and
     }
     return [make(`${stem(f.name)}-${c.width}x${c.height}.${t}`, await canvasBlob(c, t, 0.92), `${c.width} × ${c.height}`)];
   } });
+picTool({ id: 'join-image', name: 'Join images', desc: 'Put several pictures into one, side by side or stacked.', icon: 'layers', words: 'combine merge collage stitch screenshot', each: false, multi: true, order: true, min: 2, verb: 'Join',
+  opts: [{ id: 'way', label: 'Arrange', choices: [['down', 'One under another'], ['across', 'Side by side'], ['grid', 'Grid']] }, { id: 'gap', label: 'Space between', type: 'range', min: 0, max: 100, value: 0, unit: ' px' }, { id: 'back', label: 'Background', type: 'color', value: '#ffffff' }, { id: 'type', label: 'Save as', choices: [['jpg', 'JPG'], ['png', 'PNG'], ['webp', 'WebP']] }],
+  async run(files, o, step) {
+    const pics = [];
+    for (const [i, f] of files.entries()) { pics.push(await loadImage(f)); await step(i + 1, files.length + 1); }
+    const cols = o.way === 'down' ? 1 : o.way === 'across' ? pics.length : Math.ceil(Math.sqrt(pics.length)), g = o.gap, rows = [];
+    for (let i = 0; i < pics.length; i += cols) rows.push(pics.slice(i, i + cols));
+    let side = o.way === 'across' ? Math.min(4000, Math.max(...pics.map(p => p.height))) : Math.min(4000, Math.max(...pics.map(p => p.width))), places, W, H;
+    for (;;) { // every row is as wide as the rest; shrink until a browser can draw it
+      places = []; let y = 0;
+      if (o.way === 'across') { let x = 0; for (const p of pics) { const w = p.width * side / p.height; places.push([p, x, 0, w, side]); x += w + g; } W = x - g; H = side; }
+      else { W = side; for (const r of rows) { const h = (W - g * (r.length - 1)) / r.reduce((n, p) => n + p.width / p.height, 0); const tall = r.length < cols ? Math.min(h, W / cols) : h; let x = 0; for (const p of r) { const w = tall * p.width / p.height; places.push([p, x, y, w, tall]); x += w + g; } y += tall + g; } H = y - g; }
+      if (W <= 16000 && H <= 16000 && W * H <= 1.2e8) break;
+      side *= 0.8;
+    }
+    const c = el('canvas', { width: Math.round(W), height: Math.round(H) }), d = c.getContext('2d');
+    d.fillStyle = o.back; d.fillRect(0, 0, c.width, c.height); d.imageSmoothingQuality = 'high';
+    for (const [p, x, y, w, h] of places) d.drawImage(p, Math.round(x), Math.round(y), Math.round(w), Math.round(h));
+    return [make(`joined.${o.type}`, await canvasBlob(c, o.type, 0.92), `${c.width} × ${c.height}`)];
+  } });
 picTool({ id: 'watermark-image', name: 'Watermark images', desc: 'Put your name or a notice on your photos.', icon: 'stamp', words: 'copyright text', verb: 'Add watermark',
   opts: [{ id: 'text', label: 'Text', type: 'text', value: '© Your name' }, { id: 'where', label: 'Position', choices: [['br', 'Bottom right'], ['bl', 'Bottom left'], ['c', 'Centre'], ['tile', 'Repeated all over']] }, { id: 'colour', label: 'Colour', type: 'color', value: '#ffffff' }, { id: 'scale', label: 'Size', type: 'range', min: 2, max: 20, value: 5, unit: '%' }, { id: 'fade', label: 'Strength', type: 'range', min: 10, max: 100, value: 70, unit: '%' }],
   async run(f, o) {
@@ -117,9 +149,19 @@ picTool({ id: 'watermark-image', name: 'Watermark images', desc: 'Put your name 
   } });
 picTool({ id: 'clean-image', name: 'Remove photo details', desc: 'Strip location, camera and date from photos.', icon: 'shield-check', words: 'exif metadata gps privacy', accept: ['jpg', 'png', 'webp'], verb: 'Remove details',
   async run(f) { if (await moves(f)) throw new Problem('Animated images aren’t supported here.'); const i = await loadImage(f), t = saveAs(f); return [make(`${stem(f.name)}-clean.${t}`, await canvasBlob(paint(i), t, 0.95), 'Location, camera and date removed')]; } });
+/* One square icon. */
+function iconAt(i, s, o) {
+  const c = el('canvas', { width: s, height: s }), g = c.getContext('2d'), room = s * (1 - o.pad / 50), k = Math[o.fit === 'fill' ? 'max' : 'min'](room / i.width, room / i.height), w = i.width * k, h = i.height * k;
+  g.imageSmoothingQuality = 'high'; g.beginPath(); g.roundRect(0, 0, s, s, s * o.round / 100); g.clip();
+  if (o.solid) { g.fillStyle = o.back; g.fillRect(0, 0, s, s); }
+  if (o.fit === 'fill') { g.beginPath(); g.rect((s - room) / 2, (s - room) / 2, room, room); g.clip(); }
+  g.drawImage(i, (s - w) / 2, (s - h) / 2, w, h); return c;
+}
 picTool({ id: 'favicon', name: 'Icon maker', desc: 'Turn a picture into a website icon (.ico and PNGs).', icon: 'globe', words: 'favicon ico app icon', each: false, verb: 'Make icons',
-  async run([f]) {
-    const i = await loadImage(f), square = s => { const c = el('canvas', { width: s, height: s }), k = Math.min(s / i.width, s / i.height), g = c.getContext('2d'); g.imageSmoothingQuality = 'high'; g.drawImage(i, (s - i.width * k) / 2, (s - i.height * k) / 2, i.width * k, i.height * k); return canvasBlob(c, 'png'); };
+  opts: [{ id: 'fit', label: 'Picture', choices: [['whole', 'Show all of it'], ['fill', 'Fill the square']] }, { id: 'solid', label: 'Add a background', type: 'check' }, { id: 'back', label: 'Background', type: 'color', value: '#2152dc', show: o => o.solid }, { id: 'pad', label: 'Space around it', type: 'range', min: 0, max: 30, value: 0, unit: '%' }, { id: 'round', label: 'Round corners', type: 'range', min: 0, max: 50, value: 0, unit: '%' }],
+  about: 'You get favicon.ico for browser tabs, and 180, 192 and 512 px icons for phones and apps.',
+  async run([f], o) {
+    const i = await loadImage(f), square = s => canvasBlob(iconAt(i, s, o), 'png');
     const sizes = [16, 32, 48], parts = await Promise.all(sizes.map(async s => bytes(await square(s)))), h = new DataView(new ArrayBuffer(6 + 16 * sizes.length));
     h.setUint16(2, 1, true); h.setUint16(4, sizes.length, true); let at = h.byteLength;
     sizes.forEach((s, n) => { const o = 6 + n * 16; h.setUint8(o, s); h.setUint8(o + 1, s); h.setUint16(o + 4, 1, true); h.setUint16(o + 6, 32, true); h.setUint32(o + 8, parts[n].length, true); h.setUint32(o + 12, at, true); at += parts[n].length; });

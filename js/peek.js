@@ -1,0 +1,137 @@
+'use strict';
+/* Live previews: what a tool's settings will do, shown before anything is made.
+   peek(files, options, { set, memory, current }) returns an element, or null for none. */
+{
+  const titled = (title, note, ...kids) => el('div', { class: 'peek-in' }, el('div', { class: 'peek-head' }, el('b', {}, title), note && el('span', {}, note)), ...kids);
+  const pdfPicture = async (blob, width) => { const pdf = await readPdf(blob); try { const p = await pdf.getPage(1), v = p.getViewport({ scale: 1 }); return await drawPage(p, width / Math.max(v.width, v.height)); } finally { pdf.destroy(); } };
+  const picture = (node, plain) => el('div', { class: `peek-pic${plain ? ' plain' : ''}` }, node);
+
+  /* A small copy of an image, so previews are quick. */
+  async function little(f, side, memory) {
+    memory.little ||= new WeakMap(); if (memory.little.get(f)?.side === side) return memory.little.get(f);
+    const i = await loadImage(f), k = Math.min(1, side / Math.max(i.width, i.height)), type = saveAs(f) === 'jpg' ? 'jpg' : 'png', c = paint(i, i.width * k, i.height * k);
+    const r = { side, k, w: i.width, h: i.height, file: new File([await canvasBlob(c, type, 0.9)], `${stem(f.name)}.${type}`, { type: MIME[type] }) };
+    memory.little.set(f, r); return r;
+  }
+
+  window.beforeAfter = async (before, after) => {
+    const old = await loadImage(before), now = await loadImage(after), w = Math.min(1800, now.naturalWidth || now.width), h = Math.round(w * now.height / now.width);
+    const box = el('div', { class: 'compare' }, paint(now, w, h), paint(old, w, h));
+    box.append(el('input', { type: 'range', min: 0, max: 100, value: 50, aria: { label: 'Show more of the original or the new picture' }, oninput: e => box.style.setProperty('--cut', e.target.value + '%') }));
+    return box;
+  };
+  window.plainTable = (rows, most = 200) => el('div', { class: 'scroll' }, el('table', { class: 'plain' }, el('thead', {}, el('tr', {}, (rows[0] || []).map(c => el('th', {}, String(c))))), el('tbody', {}, rows.slice(1, most + 1).map(r => el('tr', {}, r.map(c => el('td', {}, String(c))))))), rows.length > most + 1 && el('p', { class: 'status' }, `Showing the first ${most} of ${(rows.length - 1).toLocaleString()} rows.`));
+
+  /* ---------- PDF pages to click ---------- */
+  const ranges = list => { const out = []; for (let i = 0; i < list.length; i++) { const a = list[i]; while (list[i + 1] === list[i] + 1) i++; out.push(a === list[i] ? `${a + 1}` : `${a + 1}-${list[i] + 1}`); } return out.join(', '); };
+  const pageGrid = style => async ([f], o, api) => {
+    const m = api.memory; const MOST = 150;
+    if (m.file !== f) {
+      const d = await readPdf(f, o.password), total = d.numPages; d.destroy(); if (!api.current()) return null;
+      m.file = f; m.total = total; m.title = el('span', {});
+      m.cells = Array.from({ length: Math.min(MOST, total) }, (_, i) => el('button', { type: 'button', class: 'page', onclick: () => m.click(i) }, el('span', { class: 'page-pic' }), el('span', { class: 'page-no' }, `${i + 1}`)));
+      m.bar = el('div', { class: 'quick' }, [['All', () => true], ['None', () => false], ['Odd', i => i % 2 === 0], ['Even', i => i % 2 === 1]].map(([t, ok]) => button(t, () => m.pick([...Array(total).keys()].filter(ok)))));
+      m.node = titled('Pages', null, m.bar, el('div', { class: 'page-grid' }, m.cells)); $('.peek-head', m.node).append(m.title);
+      const cells = m.cells;
+      thumbs(f, 150, (c, n) => { if (m.file !== f || !cells[n]) return false; cells[n].firstChild.append(c); return n + 1 < cells.length && (n < 1 || m.node.isConnected); }, o.password).catch(() => {});
+    }
+    const mode = style(o); let on;
+    if (mode.pick) { try { on = new Set(o.pages.trim() || mode.empty ? pageList(o.pages, m.total) : []); } catch { on = new Set(); } } else on = new Set(Array(m.total).keys());
+    m.on = on; const marks = () => m.cells.forEach((c, i) => c.setAttribute('aria-pressed', m.on.has(i)));
+    m.pick = list => { m.on = new Set(list); marks(); api.set({ pages: list.length === m.total && mode.empty ? '' : ranges(list) }); };
+    m.click = i => { const s = new Set(m.on); if (mode.empty && s.size === m.total) s.clear(); s.has(i) ? s.delete(i) : s.add(i); m.pick([...s].sort((a, b) => a - b)); };
+    m.bar.hidden = !mode.pick;
+    m.cells.forEach((c, i) => { c.setAttribute('aria-pressed', on.has(i)); c.disabled = !mode.pick; c.classList.toggle('cut', !mode.pick && (i + 1) % mode.each === 0 && i + 1 < m.total); c.setAttribute('aria-label', `Page ${i + 1}`); });
+    m.title.textContent = (mode.pick ? `${on.size} of ${plural(m.total, 'page')} chosen` : `${plural(m.total, 'page')} into ${plural(Math.ceil(m.total / mode.each), 'file')}`) + (m.total > MOST ? `. Showing the first ${MOST}` : '');
+    return m.node;
+  };
+
+  /* One page of a PDF, run through the real tool. */
+  const onePage = (change, zoom) => async ([f], o, api) => {
+    const m = api.memory;
+    if (m.file !== f) { m.doc = await openPdf(f); m.file = f; m.pages = {}; }
+    const total = m.doc.getPageCount(), n = change.page(o, total); if (n == null) return null;
+    if (!m.pages[n]) { const d = await PDFLib.PDFDocument.create(); const [p] = await d.copyPages(m.doc, [n]); d.addPage(p); m.pages[n] = new File([await d.save()], 'one.pdf'); }
+    const [r] = await byId(change.id).run(m.pages[n], { ...o, ...change.options(o, total) }, async () => {});
+    return titled('Preview', `Page ${n + 1} of ${total}`, picture(await pdfPicture(r.blob, 900)), zoom && await zoom(r.blob, o));
+  };
+  /* The strip of the page that holds its number, larger. */
+  async function strip(blob, o) {
+    const c = await pdfPicture(blob, 2000), h = Math.min(c.height, 150), w = Math.min(c.width, 1000), x = { l: 0, c: (c.width - w) / 2, r: c.width - w }[o.where[1]], s = el('canvas', { width: w, height: h });
+    s.getContext('2d').drawImage(c, x, o.where[0] === 't' ? 0 : c.height - h, w, h, 0, 0, w, h); return el('div', { class: 'peek-pic close' }, s);
+  }
+
+  const small = (a, b) => b < a ? `${Math.round((1 - b / a) * 100)}% smaller` : b > a ? `${Math.round((b / a - 1) * 100)}% larger` : 'Same size';
+  const sizes = (f, r) => el('div', { class: 'weigh' }, el('div', {}, el('span', {}, 'Before'), el('b', {}, size(f.size))), icon('arrow-right'), el('div', {}, el('span', {}, 'After'), el('b', {}, size(r.blob.size))), el('strong', { class: r.blob.size < f.size ? 'good' : null }, small(f.size, r.blob.size)));
+  const weighed = id => async ([f], o) => {
+    if (f.size > 25e6) return null;
+    const [r] = await byId(id).run(f, o, async () => {});
+    return titled('Preview', 'Drag the line to compare', sizes(f, r), await beforeAfter(f, r.blob));
+  };
+  const drawn = (id, side = 1100) => async ([f], o, api) => {
+    const s = await little(f, side, api.memory), [r] = await byId(id).run(s.file, o, async () => {}); return titled('Preview', f.name, picture(await loadImage(r.blob)));
+  };
+
+  /* ---------- what a photo says about itself ---------- */
+  window.photoFacts = async f => {
+    const b = await bytes(f), s = new TextDecoder('latin1').decode(b), find = (t, n) => { const i = s.indexOf(t); return i < 0 ? -1 : i + n; };
+    let at = extOf(f.name) === 'jpg' ? find('Exif\0\0', 6) : extOf(f.name) === 'webp' ? find('EXIF', 8) : find('eXIf', 4);
+    if (extOf(f.name) === 'webp' && s.startsWith('Exif\0\0', at)) at += 6;
+    if (at < 6 || at + 8 > b.length) return null;
+    const v = new DataView(b.buffer, b.byteOffset + at), le = s.startsWith('II', at), u16 = p => v.getUint16(p, le), u32 = p => v.getUint32(p, le);
+    const read = p => { const out = {}; try { for (let n = u16(p), i = 0; i < n && i < 200; i++) { const e = p + 2 + i * 12, type = u16(e + 2), count = u32(e + 4), wide = { 1: 1, 2: 1, 3: 2, 4: 4, 5: 8, 7: 1, 10: 8 }[type] || 1, q = count * wide > 4 ? u32(e + 8) : e + 8; out[u16(e)] = type === 2 ? s.substr(at + q, count).replace(/\0.*$/s, '').trim() : type === 3 ? u16(q) : type === 4 ? u32(q) : type === 5 ? Array.from({ length: Math.min(count, 4) }, (_, k) => u32(q + k * 8) / u32(q + k * 8 + 4)) : null; } } catch { /* cut short */ } return out; };
+    const main = read(u32(4)), more = main[0x8769] ? read(main[0x8769]) : {}, gps = main[0x8825] ? read(main[0x8825]) : {}, deg = (l, r) => l?.length === 3 ? (l[0] + l[1] / 60 + l[2] / 3600) * (/[SW]/.test(r) ? -1 : 1) : NaN, lat = deg(gps[2], gps[1]), lon = deg(gps[4], gps[3]);
+    const when = more[0x9003] || main[0x0132], list = [['Location', isNaN(lat) || isNaN(lon) ? '' : `${lat.toFixed(5)}, ${lon.toFixed(5)}`], ['Taken', when ? when.replace(/^(\d+):(\d+):/, '$1-$2-') : ''], ['Camera', [main[0x010f], main[0x0110]].filter(Boolean).join(' ')], ['Lens', more[0xa434] || ''], ['Software', main[0x0131] || ''], ['Author', main[0x013b] || ''], ['Copyright', main[0x8298] || '']].filter(x => x[1]);
+    return list.length ? list : [['Hidden details', 'Technical camera data']];
+  };
+
+  const PEEK = {
+    'split-pdf': pageGrid(o => ({ pick: o.how === 'pick', each: o.how === 'every' ? Math.max(1, Math.round(o.n) || 1) : 1 })),
+    'pdf-to-image': pageGrid(() => ({ pick: true, empty: true })),
+    'watermark-pdf': onePage({ id: 'watermark-pdf', page: (o, n) => o.text.trim() ? pageList(o.pages, n)[0] : null, options: () => ({ pages: '' }) }),
+    'number-pdf': onePage({ id: 'number-pdf', page: (o, n) => o.skip && n > 1 ? 1 : o.skip ? null : 0, options: (o, n) => ({ skip: false, last: o.start + n - 1 - (o.skip ? 1 : 0) }) }, strip),
+    async 'pdf-details'([f]) {
+      const pdf = await readPdf(f); try {
+        const { info } = await pdf.getMetadata(), d = s => { const m = /^D:(\d{4})(\d\d)(\d\d)/.exec(s || ''); return m ? `${m[1]}-${m[2]}-${m[3]}` : ''; };
+        const list = [['Title', info.Title], ['Author', info.Author], ['Subject', info.Subject], ['Keywords', info.Keywords], ['Made with', info.Creator], ['Saved by', info.Producer], ['Created', d(info.CreationDate)], ['Changed', d(info.ModDate)]].filter(x => x[1]);
+        return titled('What this PDF says now', list.length ? plural(list.length, 'detail') : 'Nothing', list.length ? facts(list) : el('p', { class: 'status' }, 'It has no title, author or other details.'));
+      } finally { pdf.destroy(); }
+    },
+    'reduce-image': weighed('reduce-image'), 'convert-image': weighed('convert-image'), 'watermark-image': drawn('watermark-image'),
+    async 'resize-image'([f], o) {
+      const i = await loadImage(f), k = { width: o.w / i.width, height: o.h / i.height, percent: o.p / 100 }[o.how], [w, h] = o.how === 'exact' ? [o.w, o.h] : [i.width * k, i.height * k]; if (!(w * h > 0) || w * h > 2.5e7) return null;
+      const [r] = await byId('resize-image').run(f, o); return titled('Preview', `${i.width} × ${i.height} becomes ${r.note}`, sizes(f, r), picture(await loadImage(r.blob)));
+    },
+    async 'join-image'(files, o, api) {
+      if (files.length < 2 || files.length > 40) return null; const list = []; const real = await Promise.all(files.map(f => little(f, 500, api.memory))), k = Math.min(...real.map(r => r.k));
+      for (const r of real) { const i = await loadImage(r.file), s = k / r.k; list.push(s > 0.999 ? r.file : new File([await canvasBlob(paint(i, i.width * s, i.height * s), 'png')], 'x.png', { type: MIME.png })); }
+      const [r] = await byId('join-image').run(list, { ...o, gap: o.gap * k }, async () => {}); return titled('Preview', plural(files.length, 'picture'), picture(await loadImage(r.blob)));
+    },
+    async 'image-to-pdf'(files, o, api) { const s = await little(files[0], 900, api.memory), [r] = await byId('image-to-pdf').run([s.file], o, async () => {}); return titled('Preview', `Page 1 of ${files.length}`, picture(await pdfPicture(r.blob, 700))); },
+    async 'clean-image'(files) {
+      const all = await Promise.all(files.slice(0, 30).map(photoFacts)), n = all.findIndex(Boolean);
+      if (n < 0) return titled('What’s hidden inside', 'Nothing found', el('p', { class: 'status' }, 'No location, camera or date was found in these photos. You can still make a clean copy.'));
+      return titled('What’s hidden inside', files.length > 1 ? files[n].name : 'This will be removed', facts(all[n]));
+    },
+    async favicon([f], o) {
+      const i = await loadImage(f), at = s => { const c = iconAt(i, s * 2, o); c.style.width = `${s}px`; return c; };
+      return titled('Preview', null, el('div', { class: 'icon-peek' }, el('div', { class: 'tab-mock' }, at(16), el('span', {}, 'Your website'), icon('x')), el('div', { class: 'app-mock' }, at(64), el('small', {}, 'Your app')), el('div', { class: 'app-mock' }, at(32), el('small', {}, '32 px')), el('div', { class: 'app-mock' }, at(128), el('small', {}, '128 px'))));
+    },
+  };
+  for (const [id, fn] of Object.entries(PEEK)) byId(id).peek = fn;
+
+  /* A note for tools with little to set. */
+  for (const [id, text] of Object.entries({
+    'markdown-to-word': 'Headings, lists, tables, links and bold text become real Word styles, so you can restyle the whole document at once.',
+    'markdown-to-pdf': 'Headings, lists, tables and links are laid out on pages ready to send or print.',
+    'slides-to-text': 'You get the words from every slide in order, with the speaker notes. Pictures and designs are left out.',
+    'file-base64': 'Paste the result into HTML or CSS to include the file without a separate download. It comes out about a third larger than the original.',
+  })) byId(id).about ||= text;
+
+  /* Common settings, one press away. */
+  const size_ = (w, h) => ({ how: 'exact', w, h, fit: 'cover' });
+  byId('resize-image').presets = [['Instagram post', size_(1080, 1350)], ['Story or reel', size_(1080, 1920)], ['YouTube cover', size_(1280, 720)], ['Full HD', size_(1920, 1080)], ['Passport 35 × 45', size_(827, 1063)], ['Half size', { how: 'percent', p: 50 }]];
+  byId('reduce-image').presets = [['For email', { level: 'mid', side: '1920', type: 'same' }], ['For a website', { level: 'mid', side: '1920', type: 'webp' }], ['Under 1 MB', { level: 'limit', kb: 1000 }], ['Under 200 KB', { level: 'limit', kb: 200 }], ['Under 50 KB', { level: 'limit', kb: 50 }]];
+  byId('watermark-pdf').presets = [['Draft', { text: 'DRAFT', where: 'slant', colour: '#d23b2f', fade: 20 }], ['Confidential', { text: 'CONFIDENTIAL', where: 'slant', colour: '#d23b2f', fade: 18 }], ['Copy', { text: 'COPY', where: 'slant', colour: '#5a6478', fade: 20 }], ['Paid', { text: 'PAID', where: 'slant', colour: '#0a8a55', fade: 30 }]];
+  byId('watermark-image').presets = [['Corner name', { where: 'br', scale: 4, fade: 75 }], ['Proof all over', { text: 'PROOF', where: 'tile', scale: 5, fade: 30 }], ['Large centre', { where: 'c', scale: 10, fade: 40 }]];
+}

@@ -23,28 +23,14 @@ function icon(name) {
   s.innerHTML = ICONS[name] || ICONS.file;
   return s;
 }
-/* A sheet of paper with its format on a coloured band. */
-const SHEET = {
-  PDF: ['#ff6a5e', '#d92f25'], DOC: ['#5b93ff', '#2458e0'], XLS: ['#34c587', '#0c8050'], CSV: ['#34c587', '#0c8050'], ODS: ['#34c587', '#0c8050'], JSON: ['#3fb7a0', '#13796a'],
-  JPG: ['#b48bff', '#7a45e6'], PNG: ['#ff8fc0', '#cf3d7f'], WEBP: ['#7f9bff', '#4a5fe0'], TXT: ['#8d97aa', '#5b6579'], MD: ['#69748a', '#363f52'], ZIP: ['#f5ad2f', '#b96f04'],
-  HTML: ['#ff9d57', '#d6590f'], PPT: ['#ff9468', '#d14a1c'], CODE: ['#3fa9d6', '#136f9a'], KEY: ['#f07aa8', '#b92f68'], QR: ['#4cc3d6', '#12798d'], CALC: ['#4cc3d6', '#12798d'],
-};
-const SAME = { DOCX: 'DOC', XLSX: 'XLS', TSV: 'CSV', PPTX: 'PPT', YAML: 'CODE', GIF: 'PNG', SVG: 'WEBP', ICO: 'WEBP', AVIF: 'WEBP', BMP: 'JPG', LOCKED: 'KEY' };
-let sheets = 0;
-function sheet(kind, sign) {
-  const label = (kind || 'file').toUpperCase().slice(0, 6), short = label === 'LOCKED' ? 'LOCK' : SAME[label] && ['DOC', 'XLS', 'PPT'].includes(SAME[label]) ? SAME[label] : label.slice(0, 5);
-  const [a, b] = SHEET[SAME[label] || label] || SHEET.TXT, id = `sheet${sheets++}`;
-  const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-  s.setAttribute('viewBox', '0 0 40 50'); s.setAttribute('aria-hidden', 'true');
-  s.innerHTML = `<defs><linearGradient id="${id}" x2="0" y2="1"><stop stop-color="${a}"/><stop offset="1" stop-color="${b}"/></linearGradient></defs><path class="paper-fill" d="M6 1h20l13 13v30a5 5 0 0 1-5 5H6a5 5 0 0 1-5-5V6a5 5 0 0 1 5-5z"/><path d="M26 1l13 13H30a4 4 0 0 1-4-4z" fill="${a}" opacity=".4"/><path class="paper-line" d="M8 11h11M8 17h16"/><rect x="1" y="25" width="38" height="17" fill="url(#${id})"/><text x="20" y="37.4" text-anchor="middle"></text>`;
-  const t = s.lastChild; t.textContent = short; t.setAttribute('font-size', short.length > 4 ? 9 : short.length > 3 ? 11 : 13);
-  return el('span', { class: 'sheet-icon' }, s, sign && el('i', {}, icon(sign)));
-}
 const button = (label, onclick, props = {}, ic) => el('button', { type: 'button', onclick, ...props }, ic && icon(ic), label);
 const iconButton = (label, ic, onclick, props = {}) => el('button', { type: 'button', class: 'icon', title: label, onclick, ...props, aria: { label } }, icon(ic));
 
+/* Ready-made settings, as small buttons. list: [name, values]. */
+const presetRow = (list, use, label = 'Quick start') => el('div', { class: 'quick' }, el('span', { class: 'label' }, label), list.map(([name, v]) => button(name, () => use(v))));
+
 /* ---------- names, sizes, files ---------- */
-const ALIAS = { jpeg: 'jpg', htm: 'html', markdown: 'md', yml: 'yaml' };
+const ALIAS = { jpeg: 'jpg', htm: 'html', heif: 'heic', markdown: 'md', yml: 'yaml' };
 const extOf = name => { const e = name.includes('.') ? name.split('.').pop().toLowerCase() : ''; return ALIAS[e] || e; };
 const stem = name => name.replace(/\.[^.]+$/, '') || 'file';
 const size = n => n < 1000 ? `${n} B` : n < 1e6 ? `${Math.round(n / 1000)} KB` : `${(n / 1e6).toFixed(1)} MB`;
@@ -80,11 +66,11 @@ function uniqueNames(list) {
     return { ...f, name };
   });
 }
-async function zipOf(list) {
+async function zipOf(list, level = 6) {
   await need('zip');
   const z = new JSZip();
   for (const f of uniqueNames(list)) z.file(f.name, f.blob);
-  return z.generateAsync({ type: 'blob', compression: 'DEFLATE' });
+  return z.generateAsync({ type: 'blob', compression: 'DEFLATE', compressionOptions: { level } });
 }
 
 let toastTimer;
@@ -127,7 +113,7 @@ const LIBS = {
   pdflib: ['pdf-lib.min.js'], pdfjs: ['pdf.min.js', 'pdf.worker.min.js'], docx: ['docx.js'], mammoth: ['mammoth.browser.min.js'],
   preview: ['jszip.min.js', 'docx-preview.min.js'], pdfmake: ['pdfmake.min.js', 'vfs_fonts.js', 'html-to-pdfmake.js'], zip: ['jszip.min.js'],
   marked: ['marked.umd.js'], turndown: ['turndown.js', 'turndown-plugin-gfm.js'], purify: ['purify.min.js'], xlsx: ['xlsx.full.min.js'],
-  upng: ['pako.min.js', 'UPNG.js'], diff: ['diff.min.js'], yaml: ['js-yaml.min.js'], qr: ['qrcode.js'],
+  upng: ['pako.min.js', 'UPNG.js'], diff: ['diff.min.js'], yaml: ['js-yaml.min.js'], qr: ['qrcode.js'], ocr: ['ocr.js'], heif: ['libheif.js'], words: ['words.js'],
 };
 const loaded = {};
 const script = file => loaded[file] ||= new Promise((ok, bad) => {
@@ -185,10 +171,31 @@ const favourites = () => store.get('favourites', []);
 const isFavourite = id => favourites().includes(id);
 function toggleFavourite(id) { store.set('favourites', isFavourite(id) ? favourites().filter(x => x !== id) : [id, ...favourites()]); }
 
+/* A short list of choices shown as buttons. It has a value and input events, like a select. */
+let segments = 0;
+function segment(o, id) {
+  const name = `${id}-${++segments}`;
+  const box = el('div', { class: `seg n${o.choices.length}`, id, role: 'radiogroup', aria: { label: o.label } }, o.choices.map(([v, t]) => {
+    const [, main, note] = /^(.+?)(?:: | \()([^)]+)\)?$/.exec(t) || [0, t];
+    return el('label', {}, el('input', { type: 'radio', name, value: v }), el('span', {}, main, note && el('small', {}, note)));
+  }));
+  const radios = [...box.querySelectorAll('input')];
+  Object.defineProperty(box, 'value', { get: () => radios.find(r => r.checked)?.value, set: v => { for (const r of radios) r.checked = r.value === String(v); } });
+  box.options = radios; box.reportValidity = () => true;
+  return box;
+}
+/* A password box with a button to see it. `strong` adds a strength meter and a button that makes one. */
+function secretBox(o, id, f, fill) {
+  const eye = iconButton('Show password', 'eye', () => { const on = f.type === 'password'; f.type = on ? 'text' : 'password'; eye.replaceChildren(icon(on ? 'eye-off' : 'eye')); eye.setAttribute('aria-label', on ? 'Hide password' : 'Show password'); });
+  const meter = o.strong ? el('div', {}) : null, tell = () => meter?.replaceChildren(...(f.value ? [gauge(guessBits(f.value).bits)] : []));
+  f.addEventListener('input', tell);
+  return el('div', { class: 'field password' }, el('label', { htmlFor: id }, o.label), el('div', { class: 'secret' }, f, eye), meter,
+    o.strong && button('Make a strong one', () => { fill(newPassword({ n: 18, big: true, num: true, sym: true, clear: true }).text); if (f.type === 'password') eye.click(); tell(); toast('Copy it somewhere safe before you go on', 4000); }, {}, 'wand-sparkles'));
+}
 /* Option rows used by every tool. Returns the element and a function that reads the values. */
 function optionFields(opts, onchange, key) {
   const before = key ? store.get('opts.' + key, {}) : {};
-  const fields = {}, wraps = {};
+  const fields = {}, wraps = {}, shows = {};
   const read = () => Object.fromEntries(opts.map(o => {
     const f = fields[o.id];
     return [o.id, o.type === 'check' ? f.checked : ['number', 'range'].includes(o.type) ? Number(f.value) : f.value];
@@ -201,21 +208,27 @@ function optionFields(opts, onchange, key) {
   };
   const box = el('div', { class: 'options' }, opts.map(o => {
     const type = o.type || 'select', id = `o-${o.id}`;
-    const f = type === 'select' ? el('select', { id }, o.choices.map(c => { const [v, t] = Array.isArray(c) ? c : [c, c]; return el('option', { value: v }, t); }))
+    if (o.choices) o.choices = o.choices.map(c => Array.isArray(c) ? c : [c, c]);
+    const short = type === 'select' && o.choices.length <= 5;
+    const f = short ? segment(o, id) : type === 'select' ? el('select', { id }, o.choices.map(([v, t]) => el('option', { value: v }, t)))
       : el('input', { id, type: type === 'check' ? 'checkbox' : type, placeholder: o.hint, autocomplete: type === 'password' ? 'new-password' : 'off' });
     for (const a of ['min', 'max', 'step']) if (o[a] != null) f[a] = o[a];
     let v = before[o.id] ?? o.value ?? '';
     if (type === 'select' && ![...f.options].some(x => x.value === String(v))) v = o.value ?? f.options[0].value;
     if (type === 'check') f.checked = !!v; else f.value = v;
-    if (type === 'select' && f.selectedIndex < 0) f.selectedIndex = 0;
+    if (type === 'select' && !f.value) f.value = f.options[0].value;
     const shown = type === 'range' ? el('output', {}, f.value + (o.unit || '')) : null;
-    f.addEventListener('input', () => { if (shown) shown.textContent = f.value + (o.unit || ''); update(); });
+    shows[o.id] = () => { if (shown) shown.textContent = f.value + (o.unit || ''); };
+    f.addEventListener('input', () => { shows[o.id](); update(); });
     fields[o.id] = f;
+    if (short) return wraps[o.id] = el('div', { class: 'field choice' }, el('span', {}, o.label), f);
+    if (type === 'password') return wraps[o.id] = secretBox(o, id, f, v => set(Object.fromEntries(opts.filter(x => x.type === 'password').map(x => [x.id, v]))));
     return wraps[o.id] = el('label', { class: `field ${type}`, htmlFor: id }, el('span', {}, o.label, shown), f);
   }));
+  const set = v => { for (const o of opts) if (o.id in v) { if (o.type === 'check') fields[o.id].checked = !!v[o.id]; else fields[o.id].value = v[o.id]; shows[o.id](); } update(); };
   update(false);
   const valid = () => opts.every(o => wraps[o.id].hidden || fields[o.id].reportValidity());
-  return { box, read, valid, fields };
+  return { box, read, valid, fields, set };
 }
 
 /* "1-3, 5, 8-" to page indexes. Empty means every page. */
