@@ -160,10 +160,13 @@
     draw();
     return root;
   }
+  const getApp = () => el('section', { class: 'get-app' }, el('img', { src: 'icon.svg', alt: '', width: 60, height: 60 }),
+    el('div', { class: 'grow' }, el('h2', {}, 'Docshift for Windows'), el('p', {}, `The same ${TOOLS.length} tools in an app of their own. Works offline.`)),
+    el('a', { class: 'get solid', href: $('#get-app').href }, icon('download'), 'Download the app'));
   async function home() {
     const list = (await saved.all()).slice(0, 4);
     return () => el('div', { class: 'home' }, el('div', { class: 'hero' }, el('h1', {}, 'Your files, in any format.'), el('p', {}, 'Convert, shrink, sign and edit. Everything stays on your device.')),
-      studio(), browser(),
+      studio(), $('#get-app').hidden ? null : getApp(), browser(),
       list.length ? el('section', { class: 'recent' }, el('div', { class: 'browse-head' }, el('h2', {}, 'Recent files'), el('a', { href: '#/files' }, 'See all')),
         el('ul', {}, list.map(f => el('li', {}, el('button', { type: 'button', title: `Download ${f.name}`, onclick: () => download(f.name, f.blob) }, badge(f.name), el('span', {}, el('b', {}, f.name), el('small', {}, size(f.size))), icon('download')))))) : null);
   }

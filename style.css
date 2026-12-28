@@ -64,7 +64,7 @@ select{width:100%}
 .top button,.get{background:var(--panel);border:1px solid var(--edge);box-shadow:var(--shade)}
 .search kbd{margin-left:6px}
 .get{display:inline-flex;align-items:center;gap:9px;min-height:44px;padding:0 16px;border-radius:12px;font-weight:570;white-space:nowrap;transition:background .15s}.get:hover{background:var(--raise)}
-.top .solid{background:linear-gradient(#3f6ff5,#2350dc)}
+:is(.top,.get-app) .solid,:is(.top,.get-app) .solid:hover{background:linear-gradient(#3f6ff5,#2350dc)}
 #theme-button{position:relative;gap:0;padding:4px;width:80px;border-radius:99px}
 #theme-button i{flex:1;height:34px;display:grid;place-items:center;position:relative;color:var(--muted)}
 #theme-button::before{content:"";position:absolute;left:4px;top:4px;width:35px;height:34px;border-radius:99px;background:var(--tint);transition:translate .25s cubic-bezier(.3,1.3,.6,1)}
@@ -109,7 +109,8 @@ footer nav{display:flex;flex-wrap:wrap;gap:4px 24px}footer a:hover{color:var(--i
 .also{margin:18px 0 20px;display:flex;flex-wrap:wrap;gap:8px}.also .label{flex:1 0 100%;margin:0}
 .also button{min-height:38px;padding:0 13px;border-radius:10px;font-size:15px;background:var(--raise);border-color:transparent}.also button:hover:not(:disabled){background:var(--tint)}
 .run{margin-top:auto;width:100%;min-height:52px;border-radius:14px;flex-direction:row-reverse;font-size:17px}
-.browse,.recent{margin-top:72px}
+.browse,.recent{margin-top:64px}
+.get-app{display:flex;align-items:center;gap:20px;margin-top:28px;padding:20px 24px;border-radius:24px;background:var(--panel);border:1px solid var(--edge);box-shadow:var(--shade)}.get-app h2{font-size:21px}.get-app p{color:var(--muted)}.get-app .get{min-height:50px;padding-inline:22px;font-size:17px;border-radius:14px}
 .browse-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px 24px;margin-bottom:18px}
 .browse-head h2{font-size:28px;letter-spacing:-.035em}.browse-head>a{font-weight:570;color:var(--accent)}.browse-head>a:hover{text-decoration:underline;text-underline-offset:4px}
 .tabs{display:flex;gap:2px;overflow-x:auto;scrollbar-width:none;padding:4px;border-radius:14px;background:color-mix(in srgb,var(--panel) 65%,transparent);border:1px solid var(--edge)}
@@ -225,13 +226,13 @@ dialog[open]{display:flex;flex-direction:column;animation:enter .18s ease-out}
 @media(max-width:1060px){.search span{display:none}.recent ul{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:860px){
   .top{flex-wrap:wrap;position:static}.top::before{display:none}.brand{flex:1}#menu{order:9;flex:1 0 100%}
-  .get span,#update:not(.solid) span{display:none}
+  .top .get span,#update:not(.solid) span{display:none}
   .studio,.split,.panes{grid-template-columns:minmax(0,1fr)}.zone{min-height:330px}.form{padding:24px 10px 10px}.run{margin-top:20px!important}textarea,.out{min-height:200px}
   .cards .star{opacity:1}
 }
 @media(max-width:560px){
   .cards:not(.small){grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.cards:not(.small) a{padding:15px}.cards .art{gap:5px}.cards:not(.small) .sheet-icon{height:44px}.cards .star{top:4px;right:2px}.cards:not(.small) .star:not(.on){display:none}
-  #menu a{padding-inline:10px}.recent ul{grid-template-columns:minmax(0,1fr)}.band>button{width:100%}
+  #menu a{padding-inline:10px}.get-app{flex-wrap:wrap}.get-app .get{width:100%;justify-content:center}.recent ul{grid-template-columns:minmax(0,1fr)}.band>button{width:100%}
   .has>.drop{flex-wrap:wrap}.results .rows li{flex-wrap:wrap}.results .rows .solid{width:100%}
 }
 @media(prefers-reduced-motion:reduce){*,::before{transition:none!important;animation:none!important}}
